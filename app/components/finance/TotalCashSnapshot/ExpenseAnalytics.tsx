@@ -186,6 +186,7 @@ interface ExpenseAnalyticsProps {
   topCount?: number;
   balancesVisible?: boolean;
   expensesHref?: string;
+  loading?: boolean;
   isDark?: boolean;
 }
 
@@ -195,6 +196,7 @@ export default function ExpenseAnalytics({
   topCount: _topCount = 5,
   balancesVisible = true,
   expensesHref = '/finance/expenses',
+  loading = false,
   isDark = true,
 }: ExpenseAnalyticsProps) {
   const displayRs = (n: number) => (balancesVisible ? formatRs(n) : 'Rs. •••••');
@@ -241,6 +243,54 @@ export default function ExpenseAnalytics({
           : 'border-slate-200 bg-white text-slate-900 shadow-sm'
       }`}
     >
+      {loading ? (
+        <div className="animate-pulse space-y-4">
+          <div className="flex items-start justify-between gap-2">
+            <div className="space-y-2">
+              <div className={`h-3.5 w-44 rounded-full ${isDark ? 'bg-white/10' : 'bg-slate-200'}`} />
+              <div className={`h-8 w-36 rounded-xl ${isDark ? 'bg-white/15' : 'bg-slate-200'}`} />
+            </div>
+            <div className={`h-8 w-8 rounded-full ${isDark ? 'bg-white/10' : 'bg-slate-200'}`} />
+          </div>
+
+          <div className={`h-3 w-full rounded-full ${isDark ? 'bg-white/10' : 'bg-slate-200'}`} />
+
+          <div className="grid grid-cols-2 gap-3">
+            {[0, 1].map((idx) => (
+              <div
+                key={idx}
+                className={`rounded-xl border p-3 sm:p-4 space-y-3 ${
+                  isDark ? 'border-white/10 bg-[#282e3d]' : 'border-gray-200 bg-slate-50'
+                }`}
+              >
+                <div className={`h-3 w-16 rounded-full ${isDark ? 'bg-white/10' : 'bg-slate-200'}`} />
+                <div className="flex items-center gap-2.5">
+                  <div className={`size-9 sm:size-11 rounded-lg sm:rounded-xl ${isDark ? 'bg-white/10' : 'bg-slate-200'}`} />
+                  <div className={`h-5 w-20 rounded-lg ${isDark ? 'bg-white/15' : 'bg-slate-200'}`} />
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="space-y-2 pt-1">
+            <div className={`h-3 w-32 rounded-full ${isDark ? 'bg-white/10' : 'bg-slate-200'}`} />
+            {[0, 1, 2].map((row) => (
+              <div
+                key={row}
+                className={`flex items-center justify-between rounded-xl px-3 py-3 ${
+                  isDark ? 'bg-[#282e3d]' : 'bg-slate-100'
+                }`}
+              >
+                <div className="flex items-center gap-3">
+                  <div className={`size-2.5 rounded-full ${isDark ? 'bg-white/15' : 'bg-slate-300'}`} />
+                  <div className={`h-4 w-28 sm:w-36 rounded-full ${isDark ? 'bg-white/10' : 'bg-slate-200'}`} />
+                </div>
+                <div className={`h-4 w-16 rounded-full ${isDark ? 'bg-white/15' : 'bg-slate-200'}`} />
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : (
       <div>
         {/* Header & Total */}
         <Link
@@ -421,6 +471,7 @@ export default function ExpenseAnalytics({
           </div>
         )}
       </div>
+      )}
     </div>
   );
 }

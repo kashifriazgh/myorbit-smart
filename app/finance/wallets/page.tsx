@@ -515,9 +515,12 @@ export default function WalletsPage() {
         amount,
         type: 'deduct',
         source,
-        category: 'expenditure',
-        eventType: 'expense',
-        expenseCategory: meta?.expenseCategory || 'General Expense',
+        category: meta?.eventType === 'adjustment' ? 'adjustment' : 'expenditure',
+        eventType: meta?.eventType || 'expense',
+        expenseCategory:
+          meta?.eventType === 'adjustment'
+            ? 'Balance Adjustment'
+            : meta?.expenseCategory || 'General Expense',
         subCategory: meta?.subCategory || null,
         walletName: bankName || customPaymentHeadName || source,
         balanceAfter: newWalletBalance,
@@ -1267,7 +1270,7 @@ export default function WalletsPage() {
             }
           );
         }}
-        onSpendMoney={async (w, amt, note) => {
+        onSpendMoney={async (w, amt, note, opts) => {
           await handleDeductMoney(
             amt,
             w.sourceType,
@@ -1276,9 +1279,12 @@ export default function WalletsPage() {
             false,
             undefined,
             w.customName,
-            note || `Spent from ${w.name}`,
+            note || (opts?.isAdjustment ? `Balance adjustment (${w.name})` : `Spent from ${w.name}`),
             undefined,
-            { eventType: 'expense', expenseCategory: 'General Expense' }
+            {
+              eventType: opts?.isAdjustment ? 'adjustment' : 'expense',
+              expenseCategory: opts?.isAdjustment ? 'Balance Adjustment' : 'General Expense',
+            }
           );
         }}
         onTransfer={(w) => triggerTransferForWallet(w)}

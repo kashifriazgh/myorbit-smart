@@ -111,7 +111,7 @@ export default function CanIPurchasePage() {
   const { data: rawData, loading, error, refresh } = useAffordabilityData(user?.uid);
 
   const [amount, setAmount] = useState('');
-  const [bufferPct, setBufferPct] = useState(5);
+  const [bufferPct, setBufferPct] = useState(0);
   const [hasChecked, setHasChecked] = useState(false);
 
   // Inline edit / delete state for pending expenses

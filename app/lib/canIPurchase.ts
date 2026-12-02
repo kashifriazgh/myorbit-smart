@@ -37,7 +37,7 @@ export interface PurchaseCheckResult {
 export function checkPurchase(
   data: PurchaseFinancialData,
   amount = 0,
-  bufferPct = 5,
+  bufferPct = 0,
   now: Date = new Date()
 ): PurchaseCheckResult {
   const spendable = Number(data.spendable) || 0;

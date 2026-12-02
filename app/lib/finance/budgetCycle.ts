@@ -41,13 +41,13 @@ export interface BudgetCycle {
 
 /**
  * Valid salary / budget month start days:
- * - 1..14: starts that calendar month when the day arrives (e.g. 5 Dec starts Dec)
+ * - 1..10: starts that calendar month when the day arrives (e.g. 5 Dec starts Dec)
  * - 21..31: starts the NEXT calendar month on that day (e.g. 25 Nov starts Dec)
- * - 15..20: NOT allowed
+ * - 11..20: NOT allowed
  */
 export function isValidBudgetStartDay(day: number): boolean {
   if (!Number.isInteger(day)) return false;
-  return (day >= 1 && day <= 14) || (day >= 21 && day <= 31);
+  return (day >= 1 && day <= 10) || (day >= 21 && day <= 31);
 }
 
 export function normalizeBudgetStartDay(day?: number | null): number {
@@ -88,7 +88,7 @@ export function getBudgetCycle(
       baseMonth = m + 1;
     }
   } else {
-    // 1..14: before this day arrives in month M, we are still in budget month M-1
+    // 1..10: before this day arrives in month M, we are still in budget month M-1
     const triggerDay = clampDay(y, m, startDay);
     if (todayDate < triggerDay) {
       baseMonth = m - 1;
@@ -136,4 +136,45 @@ export function getBudgetCycle(
     rangeLabel: `${formatShort(startDate)} – ${formatShort(endDate)}`,
     startDay,
   };
+}
+
+/**
+ * Parse a due date (YYYY-MM-DD string, Date, or Firestore Timestamp-like) in local time.
+ */
+export function parseBudgetDueDate(
+  val: string | Date | { toDate: () => Date } | undefined | null
+): Date | null {
+  if (!val) return null;
+  if (typeof val === 'string') {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(val.trim());
+    if (m) {
+      return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0, 0);
+    }
+    const d = new Date(val);
+    return isNaN(d.getTime()) ? null : d;
+  }
+  if (val instanceof Date) {
+    return isNaN(val.getTime()) ? null : val;
+  }
+  if (typeof val === 'object' && typeof val.toDate === 'function') {
+    const d = val.toDate();
+    return isNaN(d.getTime()) ? null : d;
+  }
+  return null;
+}
+
+/**
+ * Check whether a due date falls within [cycleStart, cycleEnd] (inclusive by calendar day).
+ */
+export function isDateInBudgetCycle(
+  val: string | Date | { toDate: () => Date } | undefined | null,
+  cycleStart: Date,
+  cycleEnd: Date
+): boolean {
+  const d = parseBudgetDueDate(val);
+  if (!d) return false;
+  const t = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 12, 0, 0, 0).getTime();
+  const s = new Date(cycleStart.getFullYear(), cycleStart.getMonth(), cycleStart.getDate(), 0, 0, 0, 0).getTime();
+  const e = new Date(cycleEnd.getFullYear(), cycleEnd.getMonth(), cycleEnd.getDate(), 23, 59, 59, 999).getTime();
+  return t >= s && t <= e;
 }

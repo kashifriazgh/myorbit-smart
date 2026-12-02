@@ -386,6 +386,7 @@ export type FinancialEventType =
   | 'transfer'
   | 'opening_balance'
   | 'balance_adjustment'
+  | 'adjustment'
   | 'loan_received'
   | 'loan_given'
   | 'loan_repayment'
@@ -415,6 +416,7 @@ export interface PlannedExpense {
   allocatedBudget?: number;
   allocatedBudgetMonth?: string;
   actualPaidAmount?: number;
+  payments?: { amount: number; date: string }[];
   dueDate: string | Date | Timestamp;
   dueDates?: string[];
   paymentStatus: 'pending' | 'partially_paid' | 'paid' | 'overdue';
@@ -454,7 +456,8 @@ export type TransactionCategory =
   | 'shopping'
   | 'manual'
   | 'transfer'
-  | 'loan';
+  | 'loan'
+  | 'adjustment';
 
 export interface CashTransaction {
   id?: string;
@@ -472,6 +475,14 @@ export interface CashTransaction {
   holderName?: string | null; // 👈 holder details for tracking
   fromHolderName?: string | null; // 👈 for transfers between holders
   toHolderName?: string | null; // 👈 for transfers between holders
+  fromSource?: TransactionSource;
+  toSource?: TransactionSource;
+  fromBankName?: string | null;
+  toBankName?: string | null;
+  fromCustomPaymentHeadName?: string | null;
+  toCustomPaymentHeadName?: string | null;
+  envelopeId?: string | null;
+  envelopeName?: string | null;
   createdAt: Date | Timestamp;
   // Enhanced fields
   eventType?: FinancialEventType;

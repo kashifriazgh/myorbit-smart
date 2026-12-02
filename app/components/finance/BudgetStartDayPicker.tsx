@@ -47,12 +47,12 @@ export function BudgetStartDayPickerBody({
     <div className={compact ? 'space-y-3' : 'space-y-4'}>
       <p className={`text-xs leading-relaxed ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
         Choose the date your salary or monthly budget starts.{' '}
-        <span className="font-medium">Days 1–14</span> start that month (e.g. 5 Dec → Dec);{' '}
+        <span className="font-medium">Days 1–10</span> start that month (e.g. 5 Dec → Dec);{' '}
         <span className="font-medium">Days 21–31</span> start the upcoming month (e.g. 25 Nov → Dec).{' '}
-        <span className="opacity-75">Days 15–20 are unavailable.</span>
+        <span className="opacity-75">Days 11–20 are unavailable.</span>
       </p>
 
-      {/* Day Grid 1..31 with 15..20 disabled */}
+      {/* Day Grid 1..31 with 11..20 disabled */}
       <div className="grid grid-cols-7 gap-1.5">
         {ALL_DAYS.map((day) => {
           const allowed = isValidBudgetStartDay(day);
@@ -64,7 +64,7 @@ export function BudgetStartDayPickerBody({
               type="button"
               disabled={!allowed}
               onClick={() => allowed && setSelected(day)}
-              title={allowed ? `Start month on day ${day}` : 'Days 15–20 cannot be selected'}
+              title={allowed ? `Start month on day ${day}` : 'Days 11–20 cannot be selected'}
               className={`h-8 sm:h-9 rounded-lg text-xs font-semibold transition-all ${
                 !allowed
                   ? isDark

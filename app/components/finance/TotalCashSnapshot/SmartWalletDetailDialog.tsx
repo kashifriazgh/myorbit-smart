@@ -3,11 +3,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { AnimatePresence, motion } from 'framer-motion';
-import { ArrowUpRight, Check, Download, Lock, Plus, Trash2, Unlock, X } from 'lucide-react';
-import { collection, getDocs, query, where } from 'firebase/firestore';
+import { ArrowUpRight, Check, Download, History, Lock, Plus, Trash2, Unlock, X } from 'lucide-react';
+import { collection, getDocs, query, Timestamp, where } from 'firebase/firestore';
 import { db } from '@/app/lib/firebase';
 import { useAuth } from '@/app/lib/context/userContext';
 import type {
+  CashTransaction,
   Expenditure,
   FundOwnershipState,
   LoanRecord,
@@ -115,7 +116,12 @@ interface SmartWalletDetailDialogProps {
       amanatOwnerName?: string;
     }
   ) => Promise<void>;
-  onSpendMoney: (wallet: WalletItem, amount: number, note?: string) => Promise<void>;
+  onSpendMoney: (
+    wallet: WalletItem,
+    amount: number,
+    note?: string,
+    opts?: { isAdjustment?: boolean }
+  ) => Promise<void>;
   onTransfer: (wallet: WalletItem) => void;
   onToggleLock: (walletId: string, currentLock: boolean) => Promise<void>;
   onUpdateAllocations: (
@@ -285,8 +291,80 @@ export default function SmartWalletDetailDialog({
   const [quickNote, setQuickNote] = useState('');
   const [quickFundState, setQuickFundState] = useState<FundOwnershipState>('spendable');
   const [quickAmanatOwner, setQuickAmanatOwner] = useState('');
+  const [quickIsAdjustment, setQuickIsAdjustment] = useState(false);
   const [quickError, setQuickError] = useState('');
   const [quickSaving, setQuickSaving] = useState(false);
+
+  // Wallet-specific Transaction History state
+  const [showHistory, setShowHistory] = useState(false);
+  const [walletTxns, setWalletTxns] = useState<CashTransaction[]>([]);
+  const [loadingTxns, setLoadingTxns] = useState(false);
+  const [txnRefreshKey, setTxnRefreshKey] = useState(0);
+
+  useEffect(() => {
+    if (!open || !showHistory || !wallet || !user?.uid) return;
+    let cancelled = false;
+    const fetchWalletTxns = async () => {
+      setLoadingTxns(true);
+      try {
+        const snap = await getDocs(
+          query(collection(db, 'cashTransactions'), where('userId', '==', user.uid))
+        );
+        if (cancelled) return;
+        const matched: CashTransaction[] = [];
+        const isBank = wallet.id.startsWith('bank:');
+        const bankKey = isBank ? wallet.id.replace('bank:', '') : '';
+        const isCustom = wallet.id.startsWith('custom:');
+        const customKey = isCustom ? wallet.id.replace('custom:', '') : '';
+
+        snap.forEach((d) => {
+          const data = d.data() as CashTransaction;
+          const matchesPrimary =
+            (isBank && data.BankName === bankKey) ||
+            (isCustom && data.customPaymentHeadName === customKey) ||
+            data.source === wallet.id ||
+            (data.walletName && data.walletName.toLowerCase() === wallet.name.toLowerCase());
+          const matchesTransfer =
+            data.type === 'transfer' &&
+            ((isBank && (data.fromBankName === bankKey || data.toBankName === bankKey)) ||
+              (isCustom &&
+                (data.fromCustomPaymentHeadName === customKey ||
+                  data.toCustomPaymentHeadName === customKey)) ||
+              data.fromSource === wallet.id ||
+              data.toSource === wallet.id);
+
+          if (matchesPrimary || matchesTransfer) {
+            matched.push({
+              ...data,
+              id: d.id,
+              createdAt:
+                data.createdAt instanceof Timestamp
+                  ? data.createdAt.toDate()
+                  : data.createdAt instanceof Date
+                  ? data.createdAt
+                  : new Date(String(data.createdAt || '')),
+            });
+          }
+        });
+
+        matched.sort((a, b) => {
+          const aTime = a.createdAt instanceof Date && !isNaN(a.createdAt.getTime()) ? a.createdAt.getTime() : 0;
+          const bTime = b.createdAt instanceof Date && !isNaN(b.createdAt.getTime()) ? b.createdAt.getTime() : 0;
+          return bTime - aTime;
+        });
+
+        setWalletTxns(matched.slice(0, 30));
+      } catch (err) {
+        console.warn('Failed to fetch wallet transaction history:', err);
+      } finally {
+        if (!cancelled) setLoadingTxns(false);
+      }
+    };
+    fetchWalletTxns();
+    return () => {
+      cancelled = true;
+    };
+  }, [open, showHistory, wallet, user?.uid, txnRefreshKey]);
 
   // Wallet Holder (who physically holds/possesses the money)
   const [holderKind, setHolderKind] = useState<'me' | 'other'>('me');
@@ -408,7 +486,10 @@ export default function SmartWalletDetailDialog({
     setQuickNote('');
     setQuickFundState('spendable');
     setQuickAmanatOwner('');
+    setQuickIsAdjustment(false);
     setQuickError('');
+    setShowHistory(false);
+    setWalletTxns([]);
     setShowDeleteFlow(false);
     setDeleteChoice(null);
     setDeleteTargetWalletId('');
@@ -801,6 +882,7 @@ export default function SmartWalletDetailDialog({
     setQuickError('');
     setQuickAmount('');
     setQuickNote('');
+    setQuickIsAdjustment(false);
     setQuickAction((cur) => (cur === next ? null : next));
   };
 
@@ -839,14 +921,16 @@ export default function SmartWalletDetailDialog({
             quickFundState === 'amanat' ? quickAmanatOwner.trim() || 'Amanat' : undefined,
         });
       } else {
-        await onSpendMoney(wallet, num, cleanNote);
+        await onSpendMoney(wallet, num, cleanNote, { isAdjustment: quickIsAdjustment });
       }
       setQuickAction(null);
       setQuickAmount('');
       setQuickNote('');
       setQuickFundState('spendable');
       setQuickAmanatOwner('');
+      setQuickIsAdjustment(false);
       setQuickError('');
+      setTxnRefreshKey((k) => k + 1);
     } catch (err) {
       setQuickError(
         err instanceof Error && err.message
@@ -1230,12 +1314,42 @@ export default function SmartWalletDetailDialog({
                   onChange={(e) => setQuickNote(e.target.value)}
                   placeholder={
                     quickAction === 'spend'
-                      ? 'Note (optional, e.g. Groceries, Petrol, Bill)'
+                      ? quickIsAdjustment
+                        ? 'Reason for adjustment (optional, e.g. Reconciliation)'
+                        : 'Note (optional, e.g. Groceries, Petrol, Bill)'
                       : 'Note (optional, e.g. Salary, Deposit)'
                   }
                   maxLength={120}
                   className={`${inputCls} w-full`}
                 />
+
+                {/* Mark as Adjustment option when spending */}
+                {quickAction === 'spend' && (
+                  <label
+                    className={`flex items-center gap-2.5 rounded-xl border px-3 py-2 text-xs cursor-pointer transition-colors ${
+                      quickIsAdjustment
+                        ? isDark
+                          ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                          : 'border-amber-300 bg-amber-50 text-amber-800'
+                        : isDark
+                        ? 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={quickIsAdjustment}
+                      onChange={(e) => setQuickIsAdjustment(e.target.checked)}
+                      className="h-4 w-4 rounded accent-amber-500 cursor-pointer"
+                    />
+                    <div className="min-w-0 leading-tight">
+                      <span className="font-semibold">Mark as balance adjustment</span>
+                      <p className={`text-[10px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                        Records as an amount correction instead of a regular expense
+                      </p>
+                    </div>
+                  </label>
+                )}
 
                 {quickError && (
                   <p role="alert" className="text-xs font-medium text-rose-500">
@@ -2181,20 +2295,37 @@ export default function SmartWalletDetailDialog({
           }`}
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <button
-              type="button"
-              onClick={() => onToggleLock(wallet.id, wallet.isLocked)}
-              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition cursor-pointer ${
-                wallet.isLocked
-                  ? 'border-rose-500/40 bg-rose-500/10 text-rose-400 hover:bg-rose-500/20'
-                  : isDark
-                  ? 'border-white/15 bg-white/5 text-slate-300 hover:bg-white/10'
-                  : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
-              }`}
-            >
-              {wallet.isLocked ? <Unlock size={14} /> : <Lock size={14} />}
-              <span>{wallet.isLocked ? 'Unlock Wallet' : 'Lock Wallet'}</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => onToggleLock(wallet.id, wallet.isLocked)}
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition cursor-pointer ${
+                  wallet.isLocked
+                    ? 'border-rose-500/40 bg-rose-500/10 text-rose-400 hover:bg-rose-500/20'
+                    : isDark
+                    ? 'border-white/15 bg-white/5 text-slate-300 hover:bg-white/10'
+                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                {wallet.isLocked ? <Unlock size={14} /> : <Lock size={14} />}
+                <span>{wallet.isLocked ? 'Unlock Wallet' : 'Lock Wallet'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowHistory((prev) => !prev)}
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition cursor-pointer ${
+                  showHistory
+                    ? 'border-indigo-500/50 bg-indigo-500/15 text-indigo-400'
+                    : isDark
+                    ? 'border-white/15 bg-white/5 text-slate-300 hover:bg-white/10'
+                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <History size={14} />
+                <span>{showHistory ? 'Hide History' : 'History'}</span>
+              </button>
+            </div>
 
             {wallet.category !== 'built-in' && (
               <button
@@ -2211,6 +2342,110 @@ export default function SmartWalletDetailDialog({
               </button>
             )}
           </div>
+
+          {/* Wallet-Specific Transaction History */}
+          <AnimatePresence initial={false}>
+            {showHistory && (
+              <motion.div
+                initial={{ opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: 'auto' }}
+                exit={{ opacity: 0, height: 0 }}
+                transition={{ duration: 0.2 }}
+                className="overflow-hidden"
+              >
+                <div
+                  className={`mt-3 rounded-2xl border p-3.5 space-y-2.5 ${
+                    isDark ? 'border-white/10 bg-[#282e3d]' : 'border-slate-200 bg-slate-50'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <p className={`text-xs font-bold uppercase tracking-wide ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>
+                      {wallet.name} History
+                    </p>
+                    <span className={`text-[11px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                      {loadingTxns ? 'Loading…' : `${walletTxns.length} recent`}
+                    </span>
+                  </div>
+
+                  {loadingTxns ? (
+                    <div className="space-y-2 animate-pulse py-1">
+                      {[0, 1, 2].map((i) => (
+                        <div
+                          key={i}
+                          className={`h-10 rounded-xl ${isDark ? 'bg-white/5' : 'bg-slate-200/70'}`}
+                        />
+                      ))}
+                    </div>
+                  ) : walletTxns.length === 0 ? (
+                    <p className={`py-4 text-center text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                      No transactions recorded for this wallet yet.
+                    </p>
+                  ) : (
+                    <ul className="max-h-60 space-y-1.5 overflow-y-auto pr-0.5">
+                      {walletTxns.map((tx) => {
+                        const isAdd = tx.type === 'add';
+                        const isTransfer = tx.type === 'transfer';
+                        const isAdj = tx.eventType === 'adjustment' || tx.category === 'adjustment';
+                        const dt =
+                          tx.createdAt instanceof Date && !isNaN(tx.createdAt.getTime())
+                            ? tx.createdAt.toLocaleDateString('en-PK', {
+                                day: 'numeric',
+                                month: 'short',
+                              })
+                            : '';
+
+                        return (
+                          <li
+                            key={tx.id}
+                            className={`flex items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-xs ${
+                              isDark ? 'bg-[#1f2430]' : 'bg-white border border-slate-200/80'
+                            }`}
+                          >
+                            <div className="min-w-0 leading-tight">
+                              <div className="flex items-center gap-1.5">
+                                <span className="truncate font-semibold">
+                                  {tx.note || (isAdd ? 'Money Added' : isTransfer ? 'Transfer' : 'Spent')}
+                                </span>
+                                {isAdj && (
+                                  <span
+                                    className={`shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                                      isDark
+                                        ? 'bg-amber-500/20 text-amber-300'
+                                        : 'bg-amber-100 text-amber-700'
+                                    }`}
+                                  >
+                                    Adjustment
+                                  </span>
+                                )}
+                              </div>
+                              <p className={`mt-0.5 text-[10px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                                {dt}
+                                {tx.envelopeName ? ` • ${tx.envelopeName}` : ''}
+                              </p>
+                            </div>
+                            <span
+                              className={`shrink-0 font-bold tabular-nums ${
+                                isAdd
+                                  ? 'text-emerald-400'
+                                  : isTransfer
+                                  ? 'text-blue-400'
+                                  : isAdj
+                                  ? 'text-amber-400'
+                                  : 'text-rose-400'
+                              }`}
+                            >
+                              {isAdd ? '+' : isTransfer ? '⇄ ' : '-'}
+                              {formatRs(tx.amount)}
+                            </span>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
 
           {/* Graceful Wallet Closure Panel */}
           <AnimatePresence initial={false}>

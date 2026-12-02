@@ -13,9 +13,7 @@ import {
   AlertTriangle,
   RefreshCw,
   LayoutGrid,
-  CheckCircle2,
-  FileText,
-  PieChart,
+  Check,
   Lock,
   Sparkles,
   ChevronDown,
@@ -33,7 +31,7 @@ import { useCustomTheme } from '@/app/lib/context/themeContext';
 import { ExpenseCategoryIconBadge } from '@/app/components/finance/ExpenseCategoryIcon';
 import { BudgetStartDayPickerBody } from '@/app/components/finance/BudgetStartDayPicker';
 import { useBudgetStartDay } from '@/app/lib/finance/useBudgetStartDay';
-import { getBudgetCycle } from '@/app/lib/finance/budgetCycle';
+import { getBudgetCycle, isDateInBudgetCycle } from '@/app/lib/finance/budgetCycle';
 import { db } from '@/app/lib/firebase';
 import {
   collection,
@@ -267,6 +265,8 @@ export default function ExpensesPage() {
         name: cycle.name,
         label: cycle.label,
         rangeLabel: cycle.rangeLabel,
+        startDate: cycle.startDate,
+        endDate: cycle.endDate,
         tag: offset === 0 ? 'Current Month' : 'Next Month',
       };
     });
@@ -349,6 +349,22 @@ export default function ExpensesPage() {
   } | null>(null);
   const [payAmount, setPayAmount] = useState<string>('');
   const [paying, setPaying] = useState(false);
+
+  // Detail Dialog inline milestone payment & delete confirm state
+  const [detailAddingPay, setDetailAddingPay] = useState(false);
+  const [detailPayInput, setDetailPayInput] = useState('');
+  const [detailSelectedMilestone, setDetailSelectedMilestone] = useState<number | null>(null);
+  const [detailConfirmDel, setDetailConfirmDel] = useState(false);
+  const [detailPayError, setDetailPayError] = useState('');
+  const [detailSavingPay, setDetailSavingPay] = useState(false);
+
+  useEffect(() => {
+    setDetailAddingPay(false);
+    setDetailPayInput('');
+    setDetailSelectedMilestone(null);
+    setDetailConfirmDel(false);
+    setDetailPayError('');
+  }, [detailItem?.id]);
 
   const fetchAllData = useCallback(async () => {
     if (authLoading) return;
@@ -535,7 +551,7 @@ export default function ExpensesPage() {
   );
 
   // Open Pay modal for an expense, auto-selecting matching wallet & envelope if imported
-  const openPayModalForExpense = useCallback(
+  const _openPayModalForExpense = useCallback(
     (target: PlannedExpense) => {
       const remaining = Math.max(1, target.expectedAmount - (target.actualPaidAmount || 0));
       setPayingItem(target);
@@ -584,9 +600,9 @@ export default function ExpensesPage() {
     }
   }, [payingItem, payWalletEnvelopes, payEnvelopeId]);
 
-  // Helper: determine whether a plannedExpense belongs to the selected month
+  // Helper: determine whether a plannedExpense belongs to the selected budget cycle
   const itemMatchesMonth = useCallback(
-    (p: PlannedExpense, targetYear: number, targetMonth: number, isCurrentMonth: boolean): boolean => {
+    (p: PlannedExpense, cycleStart: Date, cycleEnd: Date, isCurrentMonth: boolean): boolean => {
       const isGlobalWishList =
         p.expenseType === 'wish_list' || p.priority === 'wish_list' || p.isGlobal;
       if (isGlobalWishList) return true;
@@ -602,10 +618,7 @@ export default function ExpensesPage() {
       }
 
       if (p.dueDate) {
-        const d = p.dueDate instanceof Timestamp ? p.dueDate.toDate() : new Date(p.dueDate);
-        if (!isNaN(d.getTime())) {
-          return d.getFullYear() === targetYear && d.getMonth() === targetMonth;
-        }
+        return isDateInBudgetCycle(p.dueDate, cycleStart, cycleEnd);
       }
 
       // One-time without due date shows in current month by default
@@ -620,13 +633,13 @@ export default function ExpensesPage() {
     let oneTimeCurrentMonth = 0;
     let paidTotal = 0;
 
-    const curYear = activeMonth.year;
-    const curMonth = activeMonth.month;
+    const cycleStart = activeMonth.startDate;
+    const cycleEnd = activeMonth.endDate;
     const isCurrentMonth = activeMonth.offset === 0;
 
     // From plannedExpenses
     plannedList.forEach((p) => {
-      if (!itemMatchesMonth(p, curYear, curMonth, isCurrentMonth)) return;
+      if (!itemMatchesMonth(p, cycleStart, cycleEnd, isCurrentMonth)) return;
 
       const amt = p.expectedAmount || 0;
       const isGlobalWishList =
@@ -671,8 +684,7 @@ export default function ExpensesPage() {
         else if (e.frequency === 'daily') monthAmt = amt * 30;
         monthlyRecurring += monthAmt;
       } else if (e.dueDate) {
-        const d = e.dueDate instanceof Timestamp ? e.dueDate.toDate() : new Date(e.dueDate);
-        if (d.getFullYear() === curYear && d.getMonth() === curMonth) {
+        if (isDateInBudgetCycle(e.dueDate, cycleStart, cycleEnd)) {
           monthAmt = amt;
           oneTimeCurrentMonth += amt;
         }
@@ -696,7 +708,7 @@ export default function ExpensesPage() {
   // Filtered List (scoped to selected month; expenses without a date appear at the end)
   const filteredList = useMemo(() => {
     const matched = plannedList.filter((item) => {
-      if (!itemMatchesMonth(item, activeMonth.year, activeMonth.month, activeMonth.offset === 0)) {
+      if (!itemMatchesMonth(item, activeMonth.startDate, activeMonth.endDate, activeMonth.offset === 0)) {
         return false;
       }
       if (selectedCategory !== 'all' && item.category !== selectedCategory) return false;
@@ -1088,19 +1100,26 @@ export default function ExpensesPage() {
 
       // 3. Persist updated payment status to plannedExpenses in Firestore
       if (payingItem.id) {
-        const newPaid = (payingItem.actualPaidAmount || 0) + amt;
+        const prevPayments = Array.isArray(payingItem.payments)
+          ? payingItem.payments
+          : (payingItem.actualPaidAmount || 0) > 0
+          ? [{ amount: payingItem.actualPaidAmount || 0, date: new Date().toISOString() }]
+          : [];
+        const nextPayments = [...prevPayments, { amount: amt, date: new Date().toISOString() }];
+        const newPaid = nextPayments.reduce((s, p) => s + p.amount, 0);
         const newStatus: PlannedExpense['paymentStatus'] =
           newPaid >= payingItem.expectedAmount ? 'paid' : 'partially_paid';
 
         await updateDoc(doc(db, 'plannedExpenses', payingItem.id), {
           actualPaidAmount: newPaid,
+          payments: nextPayments,
           paymentStatus: newStatus,
         });
 
         setPlannedList((prev) =>
           prev.map((item) =>
             item.id === payingItem.id
-              ? { ...item, actualPaidAmount: newPaid, paymentStatus: newStatus }
+              ? { ...item, actualPaidAmount: newPaid, payments: nextPayments, paymentStatus: newStatus }
               : item
           )
         );
@@ -1115,6 +1134,44 @@ export default function ExpensesPage() {
       setActionError('Failed to record payment. Please try again.');
     } finally {
       setPaying(false);
+    }
+  };
+
+  const handleUpdateDetailPayments = async (
+    target: PlannedExpense,
+    nextPayments: { amount: number; date: string }[]
+  ) => {
+    if (!target.id || detailSavingPay) return;
+    setDetailSavingPay(true);
+    try {
+      const nextPaid = Math.round(nextPayments.reduce((s, p) => s + (Number(p.amount) || 0), 0));
+      const total = Number(target.expectedAmount) || 0;
+      const nextStatus: PlannedExpense['paymentStatus'] =
+        nextPaid >= total && total > 0
+          ? 'paid'
+          : nextPaid > 0
+          ? 'partially_paid'
+          : 'pending';
+
+      await updateDoc(doc(db, 'plannedExpenses', target.id), {
+        payments: nextPayments,
+        actualPaidAmount: nextPaid,
+        paymentStatus: nextStatus,
+      });
+
+      const updated: PlannedExpense = {
+        ...target,
+        payments: nextPayments,
+        actualPaidAmount: nextPaid,
+        paymentStatus: nextStatus,
+      };
+      setPlannedList((prev) => prev.map((it) => (it.id === target.id ? updated : it)));
+      setDetailItem(updated);
+    } catch (err) {
+      console.error('Failed to update payments:', err);
+      setDetailPayError('Could not save payment. Please try again.');
+    } finally {
+      setDetailSavingPay(false);
     }
   };
 
@@ -1239,7 +1296,7 @@ export default function ExpensesPage() {
             }`}
           >
             <Settings2 size={13} />
-            <span>Start: {budgetStartDay}</span>
+            <span>Starting day of the month: {budgetStartDay}</span>
           </button>
         </div>
 
@@ -1771,9 +1828,18 @@ export default function ExpensesPage() {
                 ? formatShortDate(resolvedDates[0])
                 : activeMonth.label;
 
+              const paidSoFar = isPaid
+                ? monthlyTotal
+                : Math.min(monthlyTotal, Math.max(0, Number(item.actualPaidAmount) || 0));
+              const remaining = Math.max(0, monthlyTotal - paidSoFar);
+              const isPartiallyPaid = !isPaid && paidSoFar > 0;
+
               return {
                 item,
                 isPaid,
+                isPartiallyPaid,
+                paidSoFar,
+                remaining,
                 isWish,
                 count,
                 monthlyTotal,
@@ -1840,7 +1906,10 @@ export default function ExpensesPage() {
               rows: ReturnType<typeof resolveItemMeta>[]
             ) => {
               if (!rows.length) return null;
-              const groupTotal = rows.reduce((s, r) => s + r.monthlyTotal, 0);
+              const groupTotal = rows.reduce(
+                (s, r) => s + (r.isPaid ? r.monthlyTotal : r.remaining),
+                0
+              );
               return (
                 <div>
                   <div className="mt-3 mb-1 flex items-center justify-between px-1">
@@ -1907,8 +1976,17 @@ export default function ExpensesPage() {
                               isDark ? 'text-gray-50' : 'text-gray-900'
                             }`}
                           >
-                            {fmtRow(r.monthlyTotal)}
+                            {fmtRow(r.isPaid ? r.monthlyTotal : r.remaining)}
                           </p>
+                          {r.isPartiallyPaid && (
+                            <p
+                              className={`text-[10px] font-medium tabular-nums ${
+                                isDark ? 'text-sky-400' : 'text-sky-600'
+                              }`}
+                            >
+                              {fmtRow(r.paidSoFar)} / {fmtRow(r.monthlyTotal)} paid
+                            </p>
+                          )}
                           {renderStatusBadge(r)}
                         </div>
                       </li>
@@ -1930,15 +2008,11 @@ export default function ExpensesPage() {
 
       {/* ── Expense Detail Modal ──────────────────────────────── */}
       {detailItem && (() => {
-        const isPaid = detailItem.paymentStatus === 'paid';
-        const isPartial = detailItem.paymentStatus === 'partially_paid';
         const isGlobalWishList =
           detailItem.expenseType === 'wish_list' ||
           detailItem.priority === 'wish_list' ||
           detailItem.isGlobal;
         const priorityMeta = PRIORITY_OPTIONS.find((p) => p.value === detailItem.priority);
-        const catMeta = CATEGORY_META[detailItem.category] ?? CATEGORY_META['Other expenses'];
-        const DetailCatIcon = catMeta.icon;
         const dueStr = isGlobalWishList ? '' : formatDueDate(detailItem.dueDate);
         const freqLabel = isGlobalWishList
           ? 'Global (Every Month)'
@@ -1963,275 +2037,477 @@ export default function ExpensesPage() {
           return activeMonth.label;
         })();
         const paidAmt = Number(detailItem.actualPaidAmount) || 0;
-        const remainingAmt = Math.max(0, (detailItem.expectedAmount || 0) - paidAmt);
+        const totalAmt = Number(detailItem.expectedAmount) || 0;
+        const payments: { amount: number; date: string }[] = Array.isArray(detailItem.payments)
+          ? detailItem.payments
+          : paidAmt > 0
+          ? [{ amount: paidAmt, date: new Date().toISOString() }]
+          : [];
+        const paidSum = payments.reduce((s, p) => s + (Number(p.amount) || 0), 0);
+        const remainingAmt = Math.max(0, totalAmt - paidSum);
+        const done = remainingAmt <= 0 && totalAmt > 0;
+        const pct = totalAmt > 0 ? Math.min(100, Math.round((paidSum / totalAmt) * 100)) : 0;
+
+        const fmtNum = (n: number) => Math.round(Number(n || 0)).toLocaleString('en-PK');
+        const fmtShortD = (s: string | Date) => {
+          const d =
+            typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s)
+              ? (() => {
+                  const [y, m, day] = s.split('-').map(Number);
+                  return new Date(y, m - 1, day);
+                })()
+              : new Date(s);
+          return isNaN(d.getTime())
+            ? ''
+            : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+        };
+
+        const todayStart = new Date();
+        todayStart.setHours(0, 0, 0, 0);
+        const firstDueIso =
+          (Array.isArray(detailItem.dueDates) && detailItem.dueDates[0]) ||
+          formatDueDate(detailItem.dueDate);
+        const overdue = (() => {
+          if (done || !firstDueIso) return false;
+          const [y, m, d] = firstDueIso.split('-').map(Number);
+          if (!y || !m || !d) return false;
+          return new Date(y, m - 1, d) < todayStart;
+        })();
+
+        const statusChip = done
+          ? {
+              label: `Settled · ${pct}%`,
+              cls: isDark ? 'bg-emerald-500/20 text-emerald-300' : 'bg-emerald-100 text-emerald-800',
+            }
+          : paidSum > 0
+          ? {
+              label: `Partly paid · ${pct}%`,
+              cls: isDark ? 'bg-amber-500/20 text-amber-300' : 'bg-amber-100 text-amber-800',
+            }
+          : {
+              label: `Unpaid · ${pct}%`,
+              cls: isDark ? 'bg-white/10 text-slate-300' : 'bg-gray-100 text-gray-600',
+            };
+
+        const ringGap = done
+          ? isDark
+            ? 'ring-[#162721]'
+            : 'ring-emerald-50'
+          : isDark
+          ? 'ring-[#1f2430]'
+          : 'ring-white';
+
+        const openAddPayment = () => {
+          const last = payments.length
+            ? payments[payments.length - 1].amount
+            : Math.round(totalAmt / 4);
+          setDetailPayInput(String(Math.min(remainingAmt, Math.max(1, last))));
+          setDetailSelectedMilestone(null);
+          setDetailPayError('');
+          setDetailAddingPay(true);
+        };
+
+        const saveInlinePayment = async () => {
+          const a = Math.round(Number(detailPayInput));
+          if (!a || a <= 0) return setDetailPayError('Enter an amount');
+          if (a > remainingAmt) return setDetailPayError(`Only ${fmtNum(remainingAmt)} left`);
+          const next = [...payments, { amount: a, date: new Date().toISOString() }];
+          await handleUpdateDetailPayments(detailItem, next);
+          setDetailAddingPay(false);
+          setDetailPayError('');
+        };
+
+        const markSettledNow = async () => {
+          if (remainingAmt <= 0) return;
+          const next = [...payments, { amount: remainingAmt, date: new Date().toISOString() }];
+          await handleUpdateDetailPayments(detailItem, next);
+          setDetailAddingPay(false);
+        };
+
+        const removeMilestone = async () => {
+          if (detailSelectedMilestone === null) return;
+          const next = payments.filter((_, idx) => idx !== detailSelectedMilestone);
+          await handleUpdateDetailPayments(detailItem, next);
+          setDetailSelectedMilestone(null);
+        };
 
         return (
           <Dialog
             open={Boolean(detailItem)}
             onClose={() => setDetailItem(null)}
             fullWidth
-            maxWidth="sm"
+            maxWidth="xs"
             PaperProps={{
               sx: {
-                backgroundColor: isDark ? '#1f2430' : '#ffffff',
+                backgroundColor: done
+                  ? isDark
+                    ? '#162721'
+                    : '#ecfdf5'
+                  : isDark
+                  ? '#1f2430'
+                  : '#ffffff',
                 color: isDark ? '#f8fafc' : '#0f172a',
-                borderRadius: 4,
-                border: isDark ? '1px solid rgba(148, 163, 184, 0.2)' : '1px solid #e2e8f0',
+                borderRadius: 3.5,
+                border: done
+                  ? isDark
+                    ? '1px solid rgba(16, 185, 129, 0.35)'
+                    : '1px solid #a7f3d0'
+                  : overdue
+                  ? isDark
+                    ? '1px solid rgba(239, 68, 68, 0.35)'
+                    : '1px solid #fecaca'
+                  : isDark
+                  ? '1px solid rgba(148, 163, 184, 0.2)'
+                  : '1px solid #e2e8f0',
                 boxShadow: isDark
                   ? '0 24px 48px rgba(0,0,0,0.55)'
                   : '0 24px 48px rgba(15,23,42,0.12)',
               },
             }}
           >
-            <DialogTitle
-              className={`flex items-start justify-between gap-3 pb-3 border-b ${
-                isDark ? 'border-white/10' : 'border-slate-200'
-              }`}
-            >
-              <div className="min-w-0">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <h2 className={`text-lg font-bold tracking-tight ${isDark ? 'text-white' : 'text-slate-900'}`}>
-                    {detailItem.title}
-                  </h2>
-                  <span
-                    className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                      isPaid
-                        ? isDark
-                          ? 'bg-green-500/15 text-green-400'
-                          : 'bg-green-100 text-green-700'
-                        : isPartial
-                        ? isDark
-                          ? 'bg-blue-500/15 text-blue-300'
-                          : 'bg-blue-100 text-blue-700'
-                        : isDark
-                        ? 'bg-amber-500/15 text-amber-400'
-                        : 'bg-amber-100 text-amber-700'
-                    }`}
-                  >
-                    {isPaid ? 'Paid' : isPartial ? 'Partially Paid' : 'Pending'}
-                  </span>
-                </div>
-                <div className="mt-1.5 flex items-center gap-1.5 text-xs">
-                  <DetailCatIcon
-                    size={13}
-                    className={isDark ? catMeta.darkColor : catMeta.lightColor}
+            {/* Header + Progress Bar */}
+            <div className="px-4 pt-4 pb-3">
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <ExpenseCategoryIconBadge
+                    title={detailItem.title}
+                    category={detailItem.category}
+                    isDark={isDark}
                   />
-                  <span className={isDark ? 'text-slate-300' : 'text-slate-600'}>
-                    {detailItem.category}
-                  </span>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setDetailItem(null)}
-                className={`p-1.5 rounded-full transition cursor-pointer ${
-                  isDark
-                    ? 'text-neutral-400 hover:text-white hover:bg-white/10'
-                    : 'text-slate-400 hover:text-slate-900 hover:bg-slate-100'
-                }`}
-                aria-label="Close detail"
-              >
-                <X size={18} />
-              </button>
-            </DialogTitle>
-
-            <DialogContent className="pt-4 space-y-4">
-              {/* Financial Amounts Summary */}
-              <div className="grid grid-cols-2 gap-3">
-                <div
-                  className={`rounded-2xl p-3.5 border ${
-                    isDark ? 'bg-[#282e3d] border-white/10' : 'bg-slate-50 border-slate-200'
-                  }`}
-                >
-                  <span className={`block text-[11px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                    Expense Amount
-                  </span>
-                  <span className={`mt-0.5 block text-xl font-extrabold tabular-nums ${isDark ? 'text-white' : 'text-slate-900'}`}>
-                    {formatRs(detailItem.expectedAmount)}
-                  </span>
-                  {paidAmt > 0 && !isPaid && (
-                    <span className={`mt-1 block text-[11px] ${isDark ? 'text-amber-400' : 'text-amber-700'}`}>
-                      Paid: {formatRs(paidAmt)} · Rem: {formatRs(remainingAmt)}
-                    </span>
-                  )}
-                </div>
-
-                <div
-                  className={`rounded-2xl p-3.5 border ${
-                    typeof detailItem.allocatedBudget === 'number'
-                      ? isDark
-                        ? 'bg-teal-500/10 border-teal-500/30'
-                        : 'bg-teal-50 border-teal-200'
-                      : isDark
-                      ? 'bg-[#282e3d] border-white/10'
-                      : 'bg-slate-50 border-slate-200'
-                  }`}
-                >
-                  <span className={`flex items-center gap-1 text-[11px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                    <PieChart size={11} />
-                    Allocated Budget
-                  </span>
-                  {typeof detailItem.allocatedBudget === 'number' ? (
-                    <span className={`mt-0.5 block text-xl font-extrabold tabular-nums ${isDark ? 'text-teal-300' : 'text-teal-700'}`}>
-                      {formatRs(detailItem.allocatedBudget)}
-                    </span>
-                  ) : (
-                    <div className="mt-1">
-                      <span className={`block text-xs font-semibold ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                        Not allocated
-                      </span>
-                      <Link
-                        href="/finance/budget"
-                        className="text-[11px] font-bold text-teal-500 hover:underline"
-                      >
-                        Allocate in Budget Planner →
-                      </Link>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* Metadata Grid */}
-              <div
-                className={`rounded-2xl border divide-y text-xs ${
-                  isDark
-                    ? 'bg-[#282e3d]/60 border-white/10 divide-white/10'
-                    : 'bg-slate-50/80 border-slate-200 divide-slate-200'
-                }`}
-              >
-                <div className="flex items-center justify-between px-4 py-2.5">
-                  <span className={isDark ? 'text-slate-400' : 'text-slate-500'}>Month For</span>
-                  <span className="font-semibold">{monthForLabel}</span>
-                </div>
-                <div className="flex items-center justify-between px-4 py-2.5">
-                  <span className={isDark ? 'text-slate-400' : 'text-slate-500'}>Due Date</span>
-                  <span className="font-semibold">{dueStr || 'No specific date'}</span>
-                </div>
-                {Array.isArray(detailItem.dueDates) && detailItem.dueDates.length > 1 && (
-                  <div className="px-4 py-2.5 space-y-1.5">
-                    <span className={`block ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                      Scheduled Dates ({detailItem.dueDates.length})
-                    </span>
-                    <div className="flex flex-wrap gap-1.5">
-                      {detailItem.dueDates.map((dIso) => (
-                        <span
-                          key={dIso}
-                          className={`rounded-lg px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
-                            isDark
-                              ? 'bg-blue-500/15 text-blue-300'
-                              : 'bg-blue-50 text-blue-700 border border-blue-200'
-                          }`}
-                        >
-                          {formatShortDate(dIso)}
+                  <div className="min-w-0">
+                    <p className={`truncate text-base font-semibold ${isDark ? 'text-white' : 'text-gray-900'}`}>
+                      {detailItem.title}
+                    </p>
+                    <p className={`text-[13px] ${isDark ? 'text-slate-400' : 'text-gray-500'}`}>
+                      {done
+                        ? `${fmtNum(totalAmt)} PKR paid in full`
+                        : `${fmtNum(remainingAmt)} left of ${fmtNum(totalAmt)} PKR`}
+                      {firstDueIso && !done && (
+                        <span className={overdue ? 'text-red-500 font-medium' : ''}>
+                          {' '}
+                          · Due {fmtShortD(firstDueIso)}
                         </span>
-                      ))}
-                    </div>
+                      )}
+                    </p>
                   </div>
-                )}
-                {typeof detailItem.weeklyDay === 'number' && (
-                  <div className="flex items-center justify-between px-4 py-2.5">
-                    <span className={isDark ? 'text-slate-400' : 'text-slate-500'}>Weekly Day</span>
-                    <span className="font-semibold">
-                      Every {WEEKDAY_OPTIONS[detailItem.weeklyDay]?.label ?? 'Week'}
-                      {detailItem.recurrenceInterval && detailItem.recurrenceInterval > 1
-                        ? ` (every ${detailItem.recurrenceInterval} weeks)`
-                        : ''}
-                    </span>
-                  </div>
-                )}
-                {detailItem.recurrenceEndDate && (
-                  <div className="flex items-center justify-between px-4 py-2.5">
-                    <span className={isDark ? 'text-slate-400' : 'text-slate-500'}>Repeat Until</span>
-                    <span className="font-semibold">{detailItem.recurrenceEndDate}</span>
-                  </div>
-                )}
-                <div className="flex items-center justify-between px-4 py-2.5">
-                  <span className={isDark ? 'text-slate-400' : 'text-slate-500'}>Type</span>
-                  <span className="font-semibold">{typeLabel}</span>
                 </div>
-                <div className="flex items-center justify-between px-4 py-2.5">
-                  <span className={isDark ? 'text-slate-400' : 'text-slate-500'}>Frequency</span>
-                  <span className="font-semibold capitalize">{freqLabel}</span>
-                </div>
-                <div className="flex items-center justify-between px-4 py-2.5">
-                  <span className={isDark ? 'text-slate-400' : 'text-slate-500'}>Priority</span>
-                  {priorityMeta ? (
-                    <span
-                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                        isDark ? priorityMeta.darkBadge : priorityMeta.lightBadge
-                      }`}
-                    >
-                      <span className={`h-1.5 w-1.5 rounded-full ${priorityMeta.dot}`} />
-                      {priorityMeta.label}
-                    </span>
-                  ) : (
-                    <span className="font-semibold capitalize">{detailItem.priority || '—'}</span>
-                  )}
-                </div>
-              </div>
 
-              {/* Notes (if any) */}
-              {detailItem.notes && (
-                <div
-                  className={`rounded-2xl border p-3.5 text-xs ${
-                    isDark ? 'bg-[#282e3d]/60 border-white/10' : 'bg-slate-50 border-slate-200'
-                  }`}
-                >
-                  <div className={`flex items-center gap-1.5 font-semibold mb-1 ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>
-                    <FileText size={13} />
-                    <span>Notes</span>
-                  </div>
-                  <p className={isDark ? 'text-slate-300 leading-relaxed' : 'text-slate-600 leading-relaxed'}>
-                    {detailItem.notes}
-                  </p>
-                </div>
-              )}
-            </DialogContent>
-
-            <DialogActions
-              className={`border-t px-5 py-3.5 flex flex-wrap items-center justify-between gap-2 ${
-                isDark ? 'border-white/10' : 'border-slate-200'
-              }`}
-            >
-              <button
-                type="button"
-                onClick={() => handleDeleteExpense(detailItem.id)}
-                className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition cursor-pointer ${
-                  isDark
-                    ? 'bg-rose-500/15 text-rose-400 hover:bg-rose-500/25'
-                    : 'bg-rose-50 text-rose-600 hover:bg-rose-100'
-                }`}
-              >
-                <Trash2 size={14} />
-                <span>Delete</span>
-              </button>
-
-              <div className="flex items-center gap-2">
-                {!isPaid && (
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <span className={`whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium ${statusChip.cls}`}>
+                    {statusChip.label}
+                  </span>
                   <button
                     type="button"
-                    onClick={() => {
-                      const target = detailItem;
-                      setDetailItem(null);
-                      openPayModalForExpense(target);
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 px-3.5 py-2 text-xs font-bold text-black transition cursor-pointer"
+                    onClick={() => setDetailItem(null)}
+                    className={`p-1 rounded-full transition cursor-pointer ${
+                      isDark
+                        ? 'text-slate-400 hover:text-white hover:bg-white/10'
+                        : 'text-gray-400 hover:text-gray-700 hover:bg-gray-100'
+                    }`}
+                    aria-label="Close detail"
                   >
-                    <CheckCircle2 size={14} />
-                    <span>Mark Paid</span>
+                    <X size={16} />
+                  </button>
+                </div>
+              </div>
+
+              <div className={`mt-3 h-1.5 overflow-hidden rounded-full ${isDark ? 'bg-white/10' : 'bg-gray-100'}`}>
+                <div
+                  className="h-full rounded-full bg-emerald-500 transition-all duration-300"
+                  style={{ width: `${pct}%` }}
+                />
+              </div>
+            </div>
+
+            {/* Body */}
+            <div
+              className={`border-t px-4 pb-4 pt-3 space-y-4 ${
+                isDark ? 'border-white/10' : 'border-gray-100'
+              }`}
+            >
+              {/* Payments Milestone Timeline */}
+              <div>
+                <div className="flex items-center justify-between">
+                  <p className={`text-xs font-semibold uppercase tracking-wide ${isDark ? 'text-slate-400' : 'text-gray-500'}`}>
+                    Payments
+                  </p>
+                  <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-gray-400'}`}>
+                    {payments.length === 0
+                      ? 'None yet'
+                      : `${payments.length} payment${payments.length > 1 ? 's' : ''} made`}
+                  </p>
+                </div>
+
+                <div className="mt-2 flex overflow-x-auto py-1">
+                  {payments.map((p, i) => {
+                    const isLast = i === payments.length - 1;
+                    return (
+                      <div key={i} className="relative w-20 flex-none text-center">
+                        <div
+                          className={`absolute top-3.5 h-0.5 bg-emerald-500 ${i === 0 ? 'left-1/2' : 'left-0'} ${
+                            done && isLast ? 'right-1/2' : 'right-0'
+                          }`}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDetailAddingPay(false);
+                            setDetailSelectedMilestone(detailSelectedMilestone === i ? null : i);
+                          }}
+                          aria-label={`Payment ${fmtNum(p.amount)}`}
+                          className={`relative z-10 mx-auto flex h-7 w-7 items-center justify-center rounded-full bg-emerald-500 text-white shadow-xs ring-4 transition hover:scale-105 cursor-pointer ${ringGap} ${
+                            detailSelectedMilestone === i
+                              ? 'outline outline-2 outline-offset-2 outline-emerald-500'
+                              : ''
+                          }`}
+                        >
+                          <Check size={14} strokeWidth={2.75} />
+                        </button>
+                        <p className={`mt-1.5 text-sm font-semibold tabular-nums ${isDark ? 'text-white' : 'text-gray-900'}`}>
+                          {fmtNum(p.amount)}
+                        </p>
+                        <p className={`text-[11px] ${isDark ? 'text-slate-400' : 'text-gray-500'}`}>
+                          {fmtShortD(p.date)}
+                        </p>
+                      </div>
+                    );
+                  })}
+
+                  {!done && (
+                    <div className="relative w-20 flex-none text-center">
+                      <div
+                        className={`absolute right-1/2 top-3.5 border-t-2 border-dashed ${
+                          isDark ? 'border-slate-600' : 'border-gray-300'
+                        } ${payments.length === 0 ? 'left-1/2' : 'left-0'}`}
+                      />
+                      <button
+                        type="button"
+                        onClick={openAddPayment}
+                        aria-label="Add partial payment"
+                        className={`relative z-10 mx-auto flex h-7 w-7 items-center justify-center rounded-full border-2 border-dashed shadow-xs ring-4 transition hover:scale-105 cursor-pointer ${ringGap} ${
+                          isDark
+                            ? 'border-slate-500 bg-[#282e3d] text-slate-200 hover:border-emerald-400 hover:text-emerald-300'
+                            : 'border-gray-400 bg-white text-gray-700 hover:border-emerald-500 hover:bg-emerald-50'
+                        }`}
+                      >
+                        <Plus size={14} strokeWidth={2.75} />
+                      </button>
+                      <p className={`mt-1.5 text-sm font-medium tabular-nums ${isDark ? 'text-slate-400' : 'text-gray-500'}`}>
+                        {fmtNum(remainingAmt)}
+                      </p>
+                      <p className={`text-[11px] ${isDark ? 'text-slate-500' : 'text-gray-500'}`}>due</p>
+                    </div>
+                  )}
+                </div>
+
+                {/* Inline Add Payment Form */}
+                {detailAddingPay && (
+                  <div className="mt-2.5">
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        autoFocus
+                        type="number"
+                        inputMode="numeric"
+                        value={detailPayInput}
+                        placeholder="Amount"
+                        onChange={(e) => {
+                          setDetailPayInput(e.target.value);
+                          setDetailPayError('');
+                        }}
+                        onKeyDown={(e) => e.key === 'Enter' && saveInlinePayment()}
+                        className={`h-9 min-w-0 flex-1 rounded-lg border px-2.5 text-sm outline-none focus:border-emerald-500 ${
+                          isDark
+                            ? 'border-white/15 bg-[#282e3d] text-white'
+                            : 'border-gray-300 bg-white text-gray-900'
+                        }`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setDetailPayInput(String(remainingAmt))}
+                        className={`h-9 whitespace-nowrap rounded-lg border px-2.5 text-xs font-medium transition active:scale-95 cursor-pointer ${
+                          isDark
+                            ? 'border-white/15 text-slate-200 hover:bg-white/10'
+                            : 'border-gray-300 text-gray-800 hover:bg-gray-50'
+                        }`}
+                      >
+                        Full {fmtNum(remainingAmt)}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={detailSavingPay}
+                        onClick={saveInlinePayment}
+                        aria-label="Save payment"
+                        className="flex h-9 w-9 flex-none items-center justify-center rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white active:scale-95 disabled:opacity-50 cursor-pointer"
+                      >
+                        <Check size={16} strokeWidth={2.75} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDetailAddingPay(false)}
+                        aria-label="Cancel"
+                        className={`flex h-9 w-9 flex-none items-center justify-center rounded-lg border active:scale-95 cursor-pointer ${
+                          isDark
+                            ? 'border-white/15 text-slate-300 hover:bg-white/10'
+                            : 'border-gray-300 text-gray-700 hover:bg-gray-50'
+                        }`}
+                      >
+                        <X size={15} strokeWidth={2.5} />
+                      </button>
+                    </div>
+                    {detailPayError ? (
+                      <p className="mt-1.5 text-xs text-red-500">{detailPayError}</p>
+                    ) : (
+                      <p className={`mt-1.5 text-[11px] ${isDark ? 'text-slate-400' : 'text-gray-400'}`}>
+                        Saved with today&apos;s date ({fmtShortD(new Date())})
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {/* Remove Tapped Milestone */}
+                {detailSelectedMilestone !== null && payments[detailSelectedMilestone] && (
+                  <div className="mt-2.5 flex items-center justify-between gap-2">
+                    <span className={`text-xs ${isDark ? 'text-slate-400' : 'text-gray-500'}`}>
+                      {fmtNum(payments[detailSelectedMilestone].amount)} paid on{' '}
+                      {fmtShortD(payments[detailSelectedMilestone].date)}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={detailSavingPay}
+                      onClick={removeMilestone}
+                      className={`flex h-8 items-center gap-1 rounded-lg border px-2.5 text-xs font-medium text-red-500 transition active:scale-95 cursor-pointer ${
+                        isDark
+                          ? 'border-white/15 hover:bg-red-500/15'
+                          : 'border-gray-300 hover:bg-red-50'
+                      }`}
+                    >
+                      <Trash2 size={13} /> Remove
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Compact Details Grid */}
+              <dl
+                className={`grid grid-cols-2 gap-x-4 gap-y-2.5 border-t pt-3 ${
+                  isDark ? 'border-white/10' : 'border-gray-100'
+                }`}
+              >
+                <div>
+                  <dt className={`text-xs ${isDark ? 'text-slate-400' : 'text-gray-500'}`}>Month for</dt>
+                  <dd className="mt-0.5 text-sm font-medium">{monthForLabel}</dd>
+                </div>
+                {dueStr && (
+                  <div>
+                    <dt className={`text-xs ${isDark ? 'text-slate-400' : 'text-gray-500'}`}>Due date</dt>
+                    <dd className={`mt-0.5 text-sm font-medium ${overdue ? 'text-red-500' : ''}`}>
+                      {dueStr}
+                      {overdue && ' · Overdue'}
+                    </dd>
+                  </div>
+                )}
+                <div>
+                  <dt className={`text-xs ${isDark ? 'text-slate-400' : 'text-gray-500'}`}>Type</dt>
+                  <dd className="mt-0.5 text-sm font-medium capitalize">{typeLabel}</dd>
+                </div>
+                <div>
+                  <dt className={`text-xs ${isDark ? 'text-slate-400' : 'text-gray-500'}`}>Frequency</dt>
+                  <dd className="mt-0.5 text-sm font-medium capitalize">{freqLabel}</dd>
+                </div>
+                {priorityMeta && (
+                  <div>
+                    <dt className={`text-xs ${isDark ? 'text-slate-400' : 'text-gray-500'}`}>Priority</dt>
+                    <dd className="mt-0.5">
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium ${
+                          isDark ? priorityMeta.darkBadge : priorityMeta.lightBadge
+                        }`}
+                      >
+                        {priorityMeta.label}
+                      </span>
+                    </dd>
+                  </div>
+                )}
+                {typeof detailItem.allocatedBudget === 'number' && (
+                  <div>
+                    <dt className={`text-xs ${isDark ? 'text-slate-400' : 'text-gray-500'}`}>Budget</dt>
+                    <dd className="mt-0.5 text-sm font-semibold text-teal-500">
+                      {formatRs(detailItem.allocatedBudget)}
+                    </dd>
+                  </div>
+                )}
+              </dl>
+
+              {detailItem.notes && (
+                <p className={`text-xs leading-relaxed ${isDark ? 'text-slate-300' : 'text-gray-600'}`}>
+                  {detailItem.notes}
+                </p>
+              )}
+
+              {/* Action Buttons */}
+              <div
+                className={`flex flex-wrap items-center gap-2 border-t pt-3 ${
+                  isDark ? 'border-white/10' : 'border-gray-100'
+                }`}
+              >
+                {!done && (
+                  <button
+                    type="button"
+                    disabled={detailSavingPay}
+                    onClick={markSettledNow}
+                    className="flex h-9 items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3.5 text-sm font-medium text-white active:scale-95 disabled:opacity-50 cursor-pointer"
+                  >
+                    <Check size={15} strokeWidth={2.5} /> Mark paid
                   </button>
                 )}
 
                 <button
                   type="button"
                   onClick={() => openEditModal(detailItem)}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 px-4 py-2 text-xs font-bold text-white transition cursor-pointer"
+                  className={`flex h-9 items-center gap-1.5 rounded-lg border px-3.5 text-sm font-medium active:scale-95 cursor-pointer ${
+                    isDark
+                      ? 'border-white/15 text-slate-200 hover:bg-white/10'
+                      : 'border-gray-300 text-gray-800 hover:bg-gray-50'
+                  }`}
                 >
-                  <Pencil size={14} />
-                  <span>Edit</span>
+                  <Pencil size={14} /> Edit
                 </button>
+
+                {detailConfirmDel ? (
+                  <span className={`ml-auto flex items-center gap-1.5 text-xs ${isDark ? 'text-slate-300' : 'text-gray-600'}`}>
+                    Delete?
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteExpense(detailItem.id)}
+                      className="h-9 rounded-lg bg-red-600 hover:bg-red-500 px-3 text-sm font-medium text-white active:scale-95 cursor-pointer"
+                    >
+                      Yes
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDetailConfirmDel(false)}
+                      className={`h-9 rounded-lg border px-3 text-sm active:scale-95 cursor-pointer ${
+                        isDark
+                          ? 'border-white/15 text-slate-200 hover:bg-white/10'
+                          : 'border-gray-300 text-gray-800 hover:bg-gray-50'
+                      }`}
+                    >
+                      No
+                    </button>
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setDetailConfirmDel(true)}
+                    className={`ml-auto flex h-9 items-center gap-1.5 rounded-lg px-3 text-sm font-medium text-red-500 active:scale-95 cursor-pointer ${
+                      isDark ? 'hover:bg-red-500/15' : 'hover:bg-red-50'
+                    }`}
+                  >
+                    <Trash2 size={14} /> Delete
+                  </button>
+                )}
               </div>
-            </DialogActions>
+            </div>
           </Dialog>
         );
       })()}
@@ -3100,12 +3376,95 @@ export default function ExpensesPage() {
                     </div>
                   )}
 
+                {/* Expense Progress Summary (Total / Paid / Remaining) */}
+                {(() => {
+                  const totalExp = Number(payingItem.expectedAmount) || 0;
+                  const alreadyPaid = Number(payingItem.actualPaidAmount) || 0;
+                  const remBefore = Math.max(0, totalExp - alreadyPaid);
+                  const remAfter = Math.max(0, remBefore - numPayAmt);
+
+                  return (
+                    <div
+                      className={`rounded-xl border p-3 space-y-2 ${
+                        isDark
+                          ? 'bg-slate-900/70 border-white/10'
+                          : 'bg-slate-50 border-slate-200'
+                      }`}
+                    >
+                      <div className="grid grid-cols-3 gap-2 text-center">
+                        <div>
+                          <p className={`text-[10px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                            Total
+                          </p>
+                          <p className="font-bold tabular-nums">{formatRs(totalExp)}</p>
+                        </div>
+                        <div>
+                          <p className={`text-[10px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                            Paid so far
+                          </p>
+                          <p className="font-bold tabular-nums text-emerald-500">
+                            {formatRs(alreadyPaid)}
+                          </p>
+                        </div>
+                        <div>
+                          <p className={`text-[10px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                            Remaining
+                          </p>
+                          <p className="font-bold tabular-nums text-amber-500">
+                            {formatRs(remBefore)}
+                          </p>
+                        </div>
+                      </div>
+
+                      {remBefore > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-white/10">
+                          <span className={`text-[10px] mr-0.5 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                            Quick split:
+                          </span>
+                          {[
+                            { label: '¼', val: Math.round(totalExp / 4) },
+                            { label: '½', val: Math.round(totalExp / 2) },
+                            { label: 'Full remaining', val: Math.round(remBefore) },
+                          ]
+                            .filter((q) => q.val > 0 && q.val <= remBefore)
+                            .map((q) => (
+                              <button
+                                key={q.label}
+                                type="button"
+                                onClick={() => setPayAmount(String(q.val))}
+                                className={`rounded-lg px-2 py-1 text-[11px] font-semibold transition cursor-pointer ${
+                                  Number(payAmount) === q.val
+                                    ? 'bg-amber-500 text-black'
+                                    : isDark
+                                    ? 'bg-white/10 text-slate-200 hover:bg-white/15'
+                                    : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
+                                }`}
+                              >
+                                {q.label} ({formatRs(q.val)})
+                              </button>
+                            ))}
+                        </div>
+                      )}
+
+                      {numPayAmt > 0 && (
+                        <p className={`text-[11px] font-medium ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
+                          After this payment:{' '}
+                          <strong className={remAfter === 0 ? 'text-emerald-400' : 'text-amber-400'}>
+                            {remAfter === 0 ? 'Fully Paid' : `${formatRs(remAfter)} remaining`}
+                          </strong>
+                        </p>
+                      )}
+                    </div>
+                  );
+                })()}
+
                 <div>
-                  <label className={labelClass}>Payment Amount (PKR)</label>
+                  <label className={labelClass}>Custom Payment Amount (PKR)</label>
                   <input
                     type="number"
                     required
                     min="1"
+                    max={Math.max(1, (payingItem.expectedAmount || 0) - (payingItem.actualPaidAmount || 0))}
                     value={payAmount}
                     onChange={(e) => setPayAmount(e.target.value)}
                     className={`${inputClass} font-bold`}

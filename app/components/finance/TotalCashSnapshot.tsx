@@ -58,6 +58,7 @@ import ExpenseAnalytics, {
   mapExpenseCategoryToId,
   type ExpenseAnalyticsItem,
 } from './TotalCashSnapshot/ExpenseAnalytics';
+import PurchaseCapacityCard from './TotalCashSnapshot/PurchaseCapacityCard';
 import QuickExpense, { type QuickExpensePayload } from './TotalCashSnapshot/QuickExpense';
 import { BudgetStartDayModal } from './BudgetStartDayPicker';
 import { useBudgetStartDay } from '@/app/lib/finance/useBudgetStartDay';
@@ -740,6 +741,7 @@ export default function TotalCashSnapshotComponent({
   // Income & Expenses data
   const [monthlyIncomeTotal, setMonthlyIncomeTotal] = useState(0);
   const [analyticsExpenses, setAnalyticsExpenses] = useState<ExpenseAnalyticsItem[]>([]);
+  const [loadingExpenses, setLoadingExpenses] = useState(true);
 
   // Sync state
   const [refreshing, setRefreshing] = useState(false);
@@ -891,6 +893,7 @@ export default function TotalCashSnapshotComponent({
 
     // ── Fetch all expenses (recurring & one-time for current month + analytics) ──
     const fetchExpensesMonthly = async () => {
+      setLoadingExpenses(true);
       const analyticsList: ExpenseAnalyticsItem[] = [];
       const now = new Date();
       const curYear = now.getFullYear();
@@ -971,6 +974,7 @@ export default function TotalCashSnapshotComponent({
       }
 
       setAnalyticsExpenses(analyticsList);
+      setLoadingExpenses(false);
     };
 
     fetchExpensesMonthly();
@@ -1665,9 +1669,12 @@ export default function TotalCashSnapshotComponent({
         amount,
         type: 'deduct',
         source,
-        category: 'expenditure',
-        eventType: 'expense',
-        expenseCategory: meta?.expenseCategory || 'General Expense',
+        category: meta?.eventType === 'adjustment' ? 'adjustment' : 'expenditure',
+        eventType: meta?.eventType || 'expense',
+        expenseCategory:
+          meta?.eventType === 'adjustment'
+            ? 'Balance Adjustment'
+            : meta?.expenseCategory || 'General Expense',
         subCategory: meta?.subCategory || null,
         walletName: bankName || customPaymentHeadName || source,
         envelopeId: meta?.envelopeId || null,
@@ -2100,7 +2107,7 @@ export default function TotalCashSnapshotComponent({
               initial={{ opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.28, delay: 0.06, ease: 'easeOut' }}
-              className="h-full"
+              className="flex flex-col gap-3.5"
             >
               <ExpenseAnalytics
                 expenses={analyticsExpenses}
@@ -2108,8 +2115,11 @@ export default function TotalCashSnapshotComponent({
                 heroCount={3}
                 topCount={5}
                 balancesVisible={balancesVisible}
+                loading={loadingExpenses}
                 isDark={isDark}
               />
+
+              <PurchaseCapacityCard isDark={isDark} />
             </motion.div>
           </div>
 

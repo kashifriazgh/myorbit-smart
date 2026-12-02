@@ -1,8 +1,9 @@
 'use client';
 
-import React from 'react';
+import React, { useState } from 'react';
 import Link from 'next/link';
-import { ChevronRight, Eye, EyeOff } from 'lucide-react';
+import { AnimatePresence, motion } from 'framer-motion';
+import { ChevronDown, ChevronRight, Eye, EyeOff } from 'lucide-react';
 
 export interface FinancialOverviewItem {
   key: 'spendable' | 'reserved' | 'savings' | 'amanat' | string;
@@ -93,6 +94,7 @@ export default function FinancialOverview({
   onToggleBalancesVisible,
   isDark = true,
 }: FinancialOverviewProps) {
+  const [showBreakdown, setShowBreakdown] = useState(false);
   const { total, items } = data;
   const spendable = items.find((i) => i.key === 'spendable');
   const displayRs = (n: number) => (balancesVisible ? formatRs(n) : 'Rs. •••••');
@@ -100,7 +102,7 @@ export default function FinancialOverview({
 
   return (
     <div
-      className={`w-full h-full flex flex-col justify-between rounded-3xl border p-4 sm:p-5 transition-colors ${
+      className={`w-full flex flex-col gap-3.5 rounded-3xl border p-4 sm:p-5 transition-colors ${
         isDark
           ? 'border-white/10 bg-[#1f2430] text-white shadow-xl'
           : 'border-slate-200 bg-white text-slate-900 shadow-sm'
@@ -158,7 +160,18 @@ export default function FinancialOverview({
             {displayRs(total)}
           </h2>
 
-          <div className="mt-2 flex justify-end">
+          <div className="mt-2 flex items-center justify-between gap-2">
+            <Link
+              href="/finance/audit"
+              className={`inline-flex items-center gap-0.5 text-xs font-semibold transition-colors ${
+                isDark
+                  ? 'text-sky-400 hover:text-sky-300'
+                  : 'text-sky-700 hover:text-sky-800'
+              }`}
+            >
+              <span>Audit money</span>
+              <ChevronRight size={14} />
+            </Link>
             <Link
               href="/finance/wallets"
               className={`inline-flex items-center gap-0.5 text-xs font-semibold transition-colors ${
@@ -173,65 +186,97 @@ export default function FinancialOverview({
           </div>
         </div>
 
-        {/* Segmented bar */}
-        <div className="mt-5 flex h-3.5 w-full gap-2">
-          {visibleSegments.length > 0 ? (
-            visibleSegments.map((item) => (
-              <div
-                key={item.key}
-                className={`${item.bar} rounded-full transition-all duration-300`}
-                style={{ width: `${(item.amount / total) * 100}%` }}
-              />
-            ))
-          ) : (
-            <div className={`w-full rounded-full ${isDark ? 'bg-white/10' : 'bg-slate-200'}`} />
-          )}
-        </div>
+        {/* Collapsible Breakdown Toggle */}
+        <div className="mt-3">
+          <button
+            type="button"
+            onClick={() => setShowBreakdown((prev) => !prev)}
+            aria-expanded={showBreakdown}
+            className={`w-full flex items-center justify-between rounded-2xl px-3.5 py-2.5 text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+              isDark
+                ? 'bg-white/5 text-slate-200 hover:bg-white/10'
+                : 'bg-slate-100/90 text-slate-700 hover:bg-slate-200/80'
+            }`}
+          >
+            <span>{showBreakdown ? 'Hide Breakdown' : 'Show Breakdown'}</span>
+            <ChevronDown
+              size={16}
+              className={`transition-transform duration-300 ease-out ${
+                showBreakdown ? 'rotate-180' : ''
+              } ${isDark ? 'text-slate-400' : 'text-slate-500'}`}
+            />
+          </button>
 
-        {/* Breakdown rows (highlighted) */}
-        <ul className="mt-5 space-y-2.5">
-          {items.map((item) => {
-            const pct = total > 0 ? Math.round((item.amount / total) * 100) : 0;
-            const isMain = item.key === 'spendable';
-            const lightStyle = LIGHT_STYLES_BY_KEY[item.key] ?? LIGHT_STYLES_BY_KEY.amanat;
-            const rowTint = isDark ? item.tint : item.lightTint ?? lightStyle.tint;
-            const rowRing = isDark ? item.ring : item.lightRing ?? lightStyle.ring;
-            const amountText = isDark ? item.text : item.lightText ?? lightStyle.text;
-
-            return (
-              <li
-                key={item.key}
-                className={`flex items-center justify-between rounded-2xl px-4 py-3.5 ring-1 ring-inset transition hover:scale-[1.01] ${rowTint} ${rowRing} ${
-                  isMain ? (isDark ? 'shadow-lg shadow-green-500/10' : 'shadow-sm shadow-green-500/10') : ''
-                }`}
+          <AnimatePresence initial={false}>
+            {showBreakdown && (
+              <motion.div
+                initial={{ opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: 'auto' }}
+                exit={{ opacity: 0, height: 0 }}
+                transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+                className="overflow-hidden"
               >
-                <div className="flex items-center gap-3">
-                  <span
-                    className={`h-3.5 w-3.5 rounded-full ${item.dot} ring-4 ${
-                      isDark ? 'ring-white/5' : 'ring-black/5'
-                    }`}
-                  />
-                  <div className="leading-tight">
-                    <p className={`text-base font-semibold ${isDark ? 'text-white' : 'text-slate-900'}`}>
-                      {item.label}
-                    </p>
-                    <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                      {pct}% of total
-                    </p>
-                  </div>
+                {/* Segmented bar */}
+                <div className="mt-3.5 flex h-3.5 w-full gap-2">
+                  {visibleSegments.length > 0 ? (
+                    visibleSegments.map((item) => (
+                      <div
+                        key={item.key}
+                        className={`${item.bar} rounded-full transition-all duration-300`}
+                        style={{ width: `${(item.amount / total) * 100}%` }}
+                      />
+                    ))
+                  ) : (
+                    <div className={`w-full rounded-full ${isDark ? 'bg-white/10' : 'bg-slate-200'}`} />
+                  )}
                 </div>
-                <p className={`text-lg font-bold tabular-nums ${amountText}`}>
-                  {displayRs(item.amount)}
-                </p>
-              </li>
-            );
-          })}
-        </ul>
+
+                {/* Breakdown rows (highlighted) */}
+                <ul className="mt-3.5 space-y-2.5 pb-0.5">
+                  {items.map((item) => {
+                    const pct = total > 0 ? Math.round((item.amount / total) * 100) : 0;
+                    const isMain = item.key === 'spendable';
+                    const lightStyle = LIGHT_STYLES_BY_KEY[item.key] ?? LIGHT_STYLES_BY_KEY.amanat;
+                    const rowTint = isDark ? item.tint : item.lightTint ?? lightStyle.tint;
+                    const rowRing = isDark ? item.ring : item.lightRing ?? lightStyle.ring;
+                    const amountText = isDark ? item.text : item.lightText ?? lightStyle.text;
+
+                    return (
+                      <li
+                        key={item.key}
+                        className={`flex items-center justify-between rounded-2xl px-4 py-3.5 ring-1 ring-inset transition hover:scale-[1.01] ${rowTint} ${rowRing} ${
+                          isMain ? (isDark ? 'shadow-lg shadow-green-500/10' : 'shadow-sm shadow-green-500/10') : ''
+                        }`}
+                      >
+                        <div className="flex items-center gap-3">
+                          <span
+                            className={`h-3.5 w-3.5 rounded-full ${item.dot} ring-4 ${
+                              isDark ? 'ring-white/5' : 'ring-black/5'
+                            }`}
+                          />
+                          <div className="leading-tight">
+                            <p className={`text-base font-semibold ${isDark ? 'text-white' : 'text-slate-900'}`}>
+                              {item.label}
+                            </p>
+                            <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                              {pct}% of total
+                            </p>
+                          </div>
+                        </div>
+                        <p className={`text-lg font-bold tabular-nums ${amountText}`}>
+                          {displayRs(item.amount)}
+                        </p>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
       </div>
 
       <div>
-        <div className={`my-5 h-px w-full ${isDark ? 'bg-white/10' : 'bg-slate-200'}`} />
-
         {/* Available box */}
         <div
           className={`rounded-2xl p-5 ${
