@@ -273,6 +273,43 @@ export default function ExpensesPage() {
   }, [budgetStartDay]);
 
   const activeMonth = monthOptions[selectedMonthOffset];
+  const activeCycleKey = `${activeMonth.year}-${activeMonth.month}`;
+
+  // Resolve payment state per budget cycle so recurring items paid in Current Month stay Pending in Next Month
+  const getCyclePaymentState = useCallback(
+    (item: PlannedExpense, cycleKey = activeCycleKey, isCurrentCycle = activeMonth.offset === 0) => {
+      const entry = item.cyclePayments?.[cycleKey];
+      if (entry) {
+        return {
+          actualPaidAmount: Number(entry.actualPaidAmount) || 0,
+          paymentStatus: entry.paymentStatus || 'pending',
+          payments: Array.isArray(entry.payments) ? entry.payments : [],
+        };
+      }
+      const isOneTime =
+        item.expenseType === 'one_time' ||
+        item.expenseType === 'event_based' ||
+        item.recurrence === 'one_time';
+      if (!isCurrentCycle && !isOneTime) {
+        return {
+          actualPaidAmount: 0,
+          paymentStatus: 'pending' as PlannedExpense['paymentStatus'],
+          payments: [] as { amount: number; date: string }[],
+        };
+      }
+      const paidAmt = Number(item.actualPaidAmount) || 0;
+      return {
+        actualPaidAmount: paidAmt,
+        paymentStatus: item.paymentStatus || 'pending',
+        payments: Array.isArray(item.payments)
+          ? item.payments
+          : paidAmt > 0
+          ? [{ amount: paidAmt, date: new Date().toISOString() }]
+          : [],
+      };
+    },
+    [activeCycleKey, activeMonth.offset]
+  );
 
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
@@ -668,9 +705,10 @@ export default function ExpensesPage() {
         oneTimeCurrentMonth += amt;
       }
 
-      if (monthAmt > 0 && isCurrentMonth) {
-        if (p.paymentStatus === 'paid') paidTotal += monthAmt;
-        else paidTotal += Math.min(monthAmt, Number(p.actualPaidAmount) || 0);
+      if (monthAmt > 0) {
+        const cycleState = getCyclePaymentState(p, activeCycleKey, isCurrentMonth);
+        if (cycleState.paymentStatus === 'paid') paidTotal += monthAmt;
+        else paidTotal += Math.min(monthAmt, cycleState.actualPaidAmount);
       }
     });
 
@@ -703,7 +741,7 @@ export default function ExpensesPage() {
       paidThisMonth,
       pendingThisMonth,
     };
-  }, [plannedList, expendituresList, activeMonth, itemMatchesMonth]);
+  }, [plannedList, expendituresList, activeMonth, activeCycleKey, itemMatchesMonth, getCyclePaymentState]);
 
   // Filtered List (scoped to selected month; expenses without a date appear at the end)
   const filteredList = useMemo(() => {
@@ -712,8 +750,9 @@ export default function ExpensesPage() {
         return false;
       }
       if (selectedCategory !== 'all' && item.category !== selectedCategory) return false;
-      if (statusFilter === 'pending' && item.paymentStatus === 'paid') return false;
-      if (statusFilter === 'paid' && item.paymentStatus !== 'paid') return false;
+      const cycleState = getCyclePaymentState(item, activeCycleKey, activeMonth.offset === 0);
+      if (statusFilter === 'pending' && cycleState.paymentStatus === 'paid') return false;
+      if (statusFilter === 'paid' && cycleState.paymentStatus !== 'paid') return false;
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
         return (
@@ -741,7 +780,7 @@ export default function ExpensesPage() {
       if (!aHas && bHas) return 1;
       return 0;
     });
-  }, [plannedList, selectedCategory, statusFilter, searchQuery, activeMonth, itemMatchesMonth]);
+  }, [plannedList, selectedCategory, statusFilter, searchQuery, activeMonth, activeCycleKey, itemMatchesMonth, getCyclePaymentState]);
 
   const resetForm = () => {
     setEditingItem(null);
@@ -766,12 +805,18 @@ export default function ExpensesPage() {
     setFormError(null);
   };
 
+  const toLocalIso = (d: Date) => {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
+
   const openCreateModal = () => {
     resetForm();
-    // Default due date to the selected month if viewing next month
+    // Default due date to the selected month cycle start if viewing next month
     if (activeMonth.offset === 1) {
-      const mStr = String(activeMonth.month + 1).padStart(2, '0');
-      setDueDate(`${activeMonth.year}-${mStr}-01`);
+      setDueDate(toLocalIso(activeMonth.startDate));
     }
     setOpenAddModal(true);
   };
@@ -1153,17 +1198,37 @@ export default function ExpensesPage() {
           ? 'partially_paid'
           : 'pending';
 
-      await updateDoc(doc(db, 'plannedExpenses', target.id), {
-        payments: nextPayments,
-        actualPaidAmount: nextPaid,
-        paymentStatus: nextStatus,
-      });
+      const nextCyclePayments = {
+        ...(target.cyclePayments || {}),
+        [activeCycleKey]: {
+          actualPaidAmount: nextPaid,
+          paymentStatus: nextStatus,
+          payments: nextPayments,
+        },
+      };
+
+      const firestoreUpdate: Record<string, unknown> = {
+        cyclePayments: nextCyclePayments,
+      };
+      // Keep top-level fields synced when updating Current Month so homepage & affordability stay in sync
+      if (activeMonth.offset === 0) {
+        firestoreUpdate.payments = nextPayments;
+        firestoreUpdate.actualPaidAmount = nextPaid;
+        firestoreUpdate.paymentStatus = nextStatus;
+      }
+
+      await updateDoc(doc(db, 'plannedExpenses', target.id), firestoreUpdate);
 
       const updated: PlannedExpense = {
         ...target,
-        payments: nextPayments,
-        actualPaidAmount: nextPaid,
-        paymentStatus: nextStatus,
+        cyclePayments: nextCyclePayments,
+        ...(activeMonth.offset === 0
+          ? {
+              payments: nextPayments,
+              actualPaidAmount: nextPaid,
+              paymentStatus: nextStatus,
+            }
+          : {}),
       };
       setPlannedList((prev) => prev.map((it) => (it.id === target.id ? updated : it)));
       setDetailItem(updated);
@@ -1772,7 +1837,8 @@ export default function ExpensesPage() {
             todayStart.setHours(0, 0, 0, 0);
 
             const resolveItemMeta = (item: PlannedExpense) => {
-              const isPaid = item.paymentStatus === 'paid';
+              const cycleState = getCyclePaymentState(item, activeCycleKey, activeMonth.offset === 0);
+              const isPaid = cycleState.paymentStatus === 'paid';
               const isWish = Boolean(
                 item.expenseType === 'wish_list' ||
                   item.priority === 'wish_list' ||
@@ -1808,7 +1874,7 @@ export default function ExpensesPage() {
               const count = !isWish && resolvedDates.length > 1 ? resolvedDates.length : 1;
               const monthlyTotal = (Number(item.expectedAmount) || 0) * count;
 
-              // Calculate dueIn (days until next/first due date; negative = overdue)
+              // Calculate dueIn (days until next/first due date; negative = overdue only in Current Month)
               let dueIn: number | null = null;
               if (!isPaid && !isWish && resolvedDates.length > 0) {
                 const firstDate = resolvedDates[0];
@@ -1816,9 +1882,12 @@ export default function ExpensesPage() {
                 if (parts.length === 3 && !parts.some(Number.isNaN)) {
                   const dueObj = new Date(parts[0], parts[1] - 1, parts[2]);
                   dueObj.setHours(0, 0, 0, 0);
-                  dueIn = Math.round(
+                  const diff = Math.round(
                     (dueObj.getTime() - todayStart.getTime()) / 86400000
                   );
+                  if (activeMonth.offset === 0 || diff >= 0) {
+                    dueIn = diff;
+                  }
                 }
               }
 
@@ -1830,7 +1899,7 @@ export default function ExpensesPage() {
 
               const paidSoFar = isPaid
                 ? monthlyTotal
-                : Math.min(monthlyTotal, Math.max(0, Number(item.actualPaidAmount) || 0));
+                : Math.min(monthlyTotal, Math.max(0, cycleState.actualPaidAmount));
               const remaining = Math.max(0, monthlyTotal - paidSoFar);
               const isPartiallyPaid = !isPaid && paidSoFar > 0;
 
@@ -2036,13 +2105,9 @@ export default function ExpensesPage() {
           }
           return activeMonth.label;
         })();
-        const paidAmt = Number(detailItem.actualPaidAmount) || 0;
+        const cycleState = getCyclePaymentState(detailItem, activeCycleKey, activeMonth.offset === 0);
         const totalAmt = Number(detailItem.expectedAmount) || 0;
-        const payments: { amount: number; date: string }[] = Array.isArray(detailItem.payments)
-          ? detailItem.payments
-          : paidAmt > 0
-          ? [{ amount: paidAmt, date: new Date().toISOString() }]
-          : [];
+        const payments: { amount: number; date: string }[] = cycleState.payments;
         const paidSum = payments.reduce((s, p) => s + (Number(p.amount) || 0), 0);
         const remainingAmt = Math.max(0, totalAmt - paidSum);
         const done = remainingAmt <= 0 && totalAmt > 0;
@@ -2068,7 +2133,7 @@ export default function ExpensesPage() {
           (Array.isArray(detailItem.dueDates) && detailItem.dueDates[0]) ||
           formatDueDate(detailItem.dueDate);
         const overdue = (() => {
-          if (done || !firstDueIso) return false;
+          if (done || !firstDueIso || activeMonth.offset > 0) return false;
           const [y, m, d] = firstDueIso.split('-').map(Number);
           if (!y || !m || !d) return false;
           return new Date(y, m - 1, d) < todayStart;
@@ -2746,33 +2811,51 @@ export default function ExpensesPage() {
 
             {/* 5. Date Picker — Predefined Weeks (1st–4th Week), Exact Date, or No Date */}
             {frequency !== 'weekly' && (() => {
-              const mStr = String(activeMonth.month + 1).padStart(2, '0');
-              const weekPresets = [
-                {
-                  id: 'w1',
-                  label: '1st Week',
-                  sub: '1–7',
-                  iso: `${activeMonth.year}-${mStr}-01`,
-                },
-                {
-                  id: 'w2',
-                  label: '2nd Week',
-                  sub: '8–14',
-                  iso: `${activeMonth.year}-${mStr}-08`,
-                },
-                {
-                  id: 'w3',
-                  label: '3rd Week',
-                  sub: '15–21',
-                  iso: `${activeMonth.year}-${mStr}-15`,
-                },
-                {
-                  id: 'w4',
-                  label: '4th Week',
-                  sub: '22–End',
-                  iso: `${activeMonth.year}-${mStr}-22`,
-                },
-              ];
+              const targetCycle =
+                monthOptions.find(
+                  (mOpt) =>
+                    !omitDate &&
+                    Boolean(dueDate) &&
+                    isDateInBudgetCycle(dueDate, mOpt.startDate, mOpt.endDate)
+                ) || activeMonth;
+
+              const ORDINALS = ['1st Week', '2nd Week', '3rd Week', '4th Week', '5th Week'];
+              const SHORT_M = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+              const weekPresets: { id: string; label: string; sub: string; iso: string }[] = [];
+
+              const cycleEndDay = new Date(
+                targetCycle.endDate.getFullYear(),
+                targetCycle.endDate.getMonth(),
+                targetCycle.endDate.getDate()
+              );
+              let cursor = new Date(
+                targetCycle.startDate.getFullYear(),
+                targetCycle.startDate.getMonth(),
+                targetCycle.startDate.getDate()
+              );
+
+              let idx = 0;
+              while (cursor <= cycleEndDay && idx < 5) {
+                const slotEnd = new Date(cursor.getFullYear(), cursor.getMonth(), cursor.getDate() + 6);
+                const clampedEnd = slotEnd > cycleEndDay ? cycleEndDay : slotEnd;
+                const sameMonth = cursor.getMonth() === clampedEnd.getMonth();
+                const sub =
+                  cursor.getTime() === clampedEnd.getTime()
+                    ? `${cursor.getDate()} ${SHORT_M[cursor.getMonth()]}`
+                    : sameMonth
+                    ? `${cursor.getDate()}–${clampedEnd.getDate()} ${SHORT_M[cursor.getMonth()]}`
+                    : `${cursor.getDate()} ${SHORT_M[cursor.getMonth()]}–${clampedEnd.getDate()} ${SHORT_M[clampedEnd.getMonth()]}`;
+
+                weekPresets.push({
+                  id: `w${idx + 1}`,
+                  label: ORDINALS[idx] || `Week ${idx + 1}`,
+                  sub,
+                  iso: toLocalIso(cursor),
+                });
+
+                cursor = new Date(clampedEnd.getFullYear(), clampedEnd.getMonth(), clampedEnd.getDate() + 1);
+                idx += 1;
+              }
               const isNoDateActive = !isWishList && (omitDate || !dueDate);
 
               return (
@@ -2827,9 +2910,46 @@ export default function ExpensesPage() {
                     )}
                   </div>
 
+                  {/* Assign to Current / Next Month Cycle */}
+                  {!isWishList && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className={`text-[11px] font-medium mr-1 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                        Assign to:
+                      </span>
+                      {monthOptions.map((mOpt) => {
+                        const inThisCycle =
+                          !omitDate &&
+                          Boolean(dueDate) &&
+                          isDateInBudgetCycle(dueDate, mOpt.startDate, mOpt.endDate);
+                        const targetIso = toLocalIso(mOpt.startDate);
+                        return (
+                          <button
+                            key={mOpt.offset}
+                            type="button"
+                            onClick={() => {
+                              setOmitDate(false);
+                              setDueDate(targetIso);
+                              setDueDates([targetIso]);
+                              if (formError) setFormError(null);
+                            }}
+                            className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
+                              inThisCycle
+                                ? 'bg-blue-600 text-white shadow-xs'
+                                : isDark
+                                ? 'bg-slate-900/70 text-slate-300 border border-slate-700 hover:border-blue-500/60'
+                                : 'bg-white text-slate-700 border border-slate-200 hover:border-blue-400'
+                            }`}
+                          >
+                            {mOpt.tag} ({mOpt.name})
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
                   {/* Quick Predefined Week Chips */}
                   {!isWishList && (
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <div className={`grid grid-cols-2 gap-2 ${weekPresets.length > 4 ? 'sm:grid-cols-5' : 'sm:grid-cols-4'}`}>
                       {weekPresets.map((wk) => {
                         const active = !omitDate && dueDate === wk.iso;
                         return (
@@ -2864,7 +2984,7 @@ export default function ExpensesPage() {
                                   : 'text-slate-500'
                               }`}
                             >
-                              {activeMonth.name.slice(0, 3)} {wk.sub}
+                              {wk.sub}
                             </span>
                           </button>
                         );

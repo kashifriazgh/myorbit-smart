@@ -62,7 +62,7 @@ import PurchaseCapacityCard from './TotalCashSnapshot/PurchaseCapacityCard';
 import QuickExpense, { type QuickExpensePayload } from './TotalCashSnapshot/QuickExpense';
 import { BudgetStartDayModal } from './BudgetStartDayPicker';
 import { useBudgetStartDay } from '@/app/lib/finance/useBudgetStartDay';
-import { getBudgetCycle } from '@/app/lib/finance/budgetCycle';
+import { getBudgetCycle, isDateInBudgetCycle } from '@/app/lib/finance/budgetCycle';
 
 export const getSourceKey = (
   source: TransactionSource,
@@ -513,11 +513,12 @@ function computeOverviewBreakdown(snapshot: TotalCashSnapshot): FinancialOvervie
     const isSavingsWallet = savingsRegex.test(`${o?.purpose || ''} ${label}`);
 
     if (o?.allocations && o.allocations.length > 0) {
-      let allocatedTotal = 0;
+      let remainingWallet = grossAmount;
       o.allocations.forEach((a) => {
-        const aAmt = Number(a.amount) || 0;
-        if (aAmt <= 0) return;
-        allocatedTotal += aAmt;
+        const rawAmt = Number(a.amount) || 0;
+        if (rawAmt <= 0 || remainingWallet <= 0) return;
+        const aAmt = Math.min(rawAmt, remainingWallet);
+        remainingWallet -= aAmt;
 
         const ownerLower = (a.owner || '').trim().toLowerCase();
         const isSelf = ownerLower === 'you' || ownerLower === 'self' || ownerLower === '';
@@ -567,7 +568,7 @@ function computeOverviewBreakdown(snapshot: TotalCashSnapshot): FinancialOvervie
         }
       });
 
-      const remainder = Math.max(0, grossAmount - allocatedTotal);
+      const remainder = Math.max(0, remainingWallet);
       if (remainder > 0) {
         if (o.isLocked) {
           if (isSavingsWallet) savings += remainder;
@@ -621,7 +622,7 @@ function computeOverviewBreakdown(snapshot: TotalCashSnapshot): FinancialOvervie
     }
   }
 
-  const total = spendable + reserved + savings + amanat;
+  const total = computeTotalAmount(snapshot);
 
   return {
     total,
@@ -891,48 +892,80 @@ export default function TotalCashSnapshotComponent({
       }
     );
 
-    // ── Fetch all expenses (recurring & one-time for current month + analytics) ──
+    return () => {
+      unsubLoans();
+      unsubLiabilities();
+      unsubBanks();
+      unsubHeads();
+      unsubSnap();
+      unsubIncome();
+    };
+  }, [userId]);
+
+  // ── Fetch all expenses scoped to the active budget cycle (matches Expenses page) ──
+  useEffect(() => {
+    if (!userId) return;
+
     const fetchExpensesMonthly = async () => {
       setLoadingExpenses(true);
       const analyticsList: ExpenseAnalyticsItem[] = [];
-      const now = new Date();
-      const curYear = now.getFullYear();
-      const curMonth = now.getMonth();
+      const cycleStart = activeBudgetCycle.startDate;
+      const cycleEnd = activeBudgetCycle.endDate;
+      const cycleKey = `${activeBudgetCycle.year}-${activeBudgetCycle.month}`;
 
       // 1. From plannedExpenses
       try {
-        const snapPlanned = await getDocs(query(collection(db, 'plannedExpenses'), where('userId', '==', userId)));
+        const snapPlanned = await getDocs(
+          query(collection(db, 'plannedExpenses'), where('userId', '==', userId))
+        );
         snapPlanned.forEach((d) => {
           const p = d.data() as PlannedExpense;
+          const isGlobalWishList =
+            p.expenseType === 'wish_list' || p.priority === 'wish_list' || p.isGlobal;
+          const isOneTime =
+            p.expenseType === 'one_time' ||
+            p.expenseType === 'event_based' ||
+            p.recurrence === 'one_time';
+
+          // Match exact same month-inclusion rules as Expenses page
+          if (!isGlobalWishList && isOneTime && p.dueDate) {
+            if (!isDateInBudgetCycle(p.dueDate, cycleStart, cycleEnd)) return;
+          }
+
           const baseAmt = p.expectedAmount || 0;
+          const effectiveFreq =
+            p.frequency || (p.recurrence !== 'one_time' ? p.recurrence : undefined);
           let monthAmt = 0;
-          if (p.recurrence === 'monthly') {
+
+          if (isGlobalWishList) {
             monthAmt = baseAmt;
-          } else if (p.recurrence === 'weekly') {
+          } else if (!isOneTime && effectiveFreq === 'monthly') {
+            monthAmt = baseAmt;
+          } else if (!isOneTime && effectiveFreq === 'weekly') {
             monthAmt = baseAmt * 4.33;
-          } else if (p.recurrence === 'yearly') {
+          } else if (!isOneTime && effectiveFreq === 'daily') {
+            monthAmt = baseAmt * 30;
+          } else if (!isOneTime && effectiveFreq === 'yearly') {
             monthAmt = baseAmt / 12;
-          } else if (p.dueDate) {
-            const dDate = p.dueDate instanceof Timestamp ? p.dueDate.toDate() : new Date(p.dueDate);
-            if (!isNaN(dDate.getTime()) && dDate.getFullYear() === curYear && dDate.getMonth() === curMonth) {
-              monthAmt = baseAmt;
-            }
           } else {
             monthAmt = baseAmt;
           }
 
           if (monthAmt > 0) {
-            const paid =
-              p.paymentStatus === 'paid'
-                ? monthAmt
-                : Math.min(monthAmt, Number(p.actualPaidAmount) || 0);
+            const cycleEntry = p.cyclePayments?.[cycleKey];
+            const status = cycleEntry ? cycleEntry.paymentStatus : p.paymentStatus;
+            const rawPaid = cycleEntry
+              ? Number(cycleEntry.actualPaidAmount) || 0
+              : Number(p.actualPaidAmount) || 0;
+            const paid = status === 'paid' ? monthAmt : Math.min(monthAmt, rawPaid);
+
             analyticsList.push({
               id: d.id,
               title: p.title,
               categoryId: mapExpenseCategoryToId(p.category),
               amount: Math.round(monthAmt),
               paidAmount: Math.round(paid),
-              paid: p.paymentStatus === 'paid',
+              paid: status === 'paid',
             });
           }
         });
@@ -942,7 +975,9 @@ export default function TotalCashSnapshotComponent({
 
       // 2. From expenditures
       try {
-        const snapExp = await getDocs(query(collection(db, 'expenditures'), where('userId', '==', userId)));
+        const snapExp = await getDocs(
+          query(collection(db, 'expenditures'), where('userId', '==', userId))
+        );
         snapExp.forEach((d) => {
           const e = d.data() as Expenditure;
           const baseAmt = e.amount || 0;
@@ -951,11 +986,8 @@ export default function TotalCashSnapshotComponent({
             if (e.frequency === 'monthly') monthAmt = baseAmt;
             else if (e.frequency === 'weekly') monthAmt = baseAmt * 4.33;
             else if (e.frequency === 'daily') monthAmt = baseAmt * 30;
-          } else if (e.dueDate) {
-            const dObj = e.dueDate instanceof Timestamp ? e.dueDate.toDate() : new Date(e.dueDate);
-            if (dObj.getFullYear() === curYear && dObj.getMonth() === curMonth) {
-              monthAmt = baseAmt;
-            }
+          } else if (e.dueDate && isDateInBudgetCycle(e.dueDate, cycleStart, cycleEnd)) {
+            monthAmt = baseAmt;
           }
 
           if (monthAmt > 0) {
@@ -978,16 +1010,7 @@ export default function TotalCashSnapshotComponent({
     };
 
     fetchExpensesMonthly();
-
-    return () => {
-      unsubLoans();
-      unsubLiabilities();
-      unsubBanks();
-      unsubHeads();
-      unsubSnap();
-      unsubIncome();
-    };
-  }, [userId]);
+  }, [userId, activeBudgetCycle]);
 
   // Construct Wallets list
   const walletsList: WalletItem[] = useMemo(() => {

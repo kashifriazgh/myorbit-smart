@@ -417,6 +417,14 @@ export interface PlannedExpense {
   allocatedBudgetMonth?: string;
   actualPaidAmount?: number;
   payments?: { amount: number; date: string }[];
+  cyclePayments?: Record<
+    string,
+    {
+      actualPaidAmount: number;
+      paymentStatus: 'pending' | 'partially_paid' | 'paid' | 'overdue';
+      payments?: { amount: number; date: string }[];
+    }
+  >;
   dueDate: string | Date | Timestamp;
   dueDates?: string[];
   paymentStatus: 'pending' | 'partially_paid' | 'paid' | 'overdue';
