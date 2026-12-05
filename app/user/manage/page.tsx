@@ -74,6 +74,7 @@ export interface UserRecord {
   status?: 'active' | 'pending' | 'rejected';
   accountStatus?: 'active' | 'disabled';
   validity?: unknown;
+  trialEndDate?: unknown;
   createdAt?: { toDate: () => Date };
   isDemoUser?: boolean;
   accountType?: 'demo' | 'permanent';
@@ -788,6 +789,22 @@ export default function ManageUsersPage() {
                             <Typography variant="body2" color="text.secondary">
                               {regDate}
                             </Typography>
+                            {Boolean(u.trialEndDate) && (() => {
+                              const tDate = getValidityDate(u.trialEndDate);
+                              if (!tDate) return null;
+                              const expired = tDate.getTime() < Date.now();
+                              return (
+                                <Typography
+                                  variant="caption"
+                                  display="block"
+                                  color={expired ? 'warning.main' : 'text.secondary'}
+                                  sx={{ fontWeight: 600 }}
+                                >
+                                  {expired ? 'Trial ended: ' : 'Trial ends: '}
+                                  {tDate.toLocaleDateString()}
+                                </Typography>
+                              );
+                            })()}
                           </TableCell>
                           <TableCell align="right" sx={{ pr: 3 }}>
                             {actionLoading === u.uid || actionLoading === `${u.uid}-role` || actionLoading === `${u.uid}-validity` || actionLoading === `${u.uid}-accountStatus` || actionLoading === `${u.uid}-convert` ? (

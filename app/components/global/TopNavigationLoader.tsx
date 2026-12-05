@@ -110,21 +110,28 @@ export default function TopNavigationLoader() {
 
     window.history.pushState = function (...args) {
       const url = args[2];
+      const currentUrl = new URL(window.location.href);
+      const result = originalPushState.apply(this, args);
       if (url) {
         try {
-          const targetUrl = new URL(url.toString(), window.location.href);
-          const currentUrl = new URL(window.location.href);
+          const targetUrl = new URL(url.toString(), currentUrl.href);
+          const nextKey = targetUrl.pathname + targetUrl.search.replace(/^\?/, '');
           if (
             targetUrl.pathname !== currentUrl.pathname ||
             targetUrl.search !== currentUrl.search
           ) {
-            startLoading();
+            // Defer outside React's useInsertionEffect commit phase
+            setTimeout(() => {
+              if (prevPathRef.current !== nextKey) {
+                startLoading();
+              }
+            }, 0);
           }
         } catch {
           // ignore
         }
       }
-      return originalPushState.apply(this, args);
+      return result;
     };
 
     window.history.replaceState = function (...args) {

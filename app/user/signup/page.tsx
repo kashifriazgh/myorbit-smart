@@ -26,7 +26,7 @@ import {
   Person as PersonIcon,
 } from '@mui/icons-material';
 import Link from 'next/link';
-import { createUserWithEmailAndPassword, signOut } from 'firebase/auth';
+import { createUserWithEmailAndPassword } from 'firebase/auth';
 import {
   doc,
   setDoc,
@@ -59,7 +59,6 @@ export default function SignupPage() {
   const [loading, setLoading] = useState(false);
   const [checking, setChecking] = useState(true);
 
-  const [signupSuccess, setSignupSuccess] = useState(false);
   const [patienceNotice, setPatienceNotice] = useState(false);
 
   // 🔍 Check if master already exists
@@ -116,24 +115,23 @@ export default function SignupPage() {
       console.log('🚀 [SIGNUP] 2. Auth user created successfully. UID:', user.uid);
 
       let role: 'master' | 'editor' | 'viewer' = 'master';
-      let status: 'active' | 'pending' = 'active';
+      const status: 'active' | 'pending' = 'active';
 
       const isDemo = isDemoDomain();
 
-      if (isDemo) {
-        // If visiting on demo domain (https://www.myorbitdemo.netlify.app or https://myorbitdemo.netlify.app),
-        // allow user to signIn/signup without approval from master user
-        role = strictMasterExists ? 'editor' : 'master';
-        status = 'active';
-      } else if (strictMasterExists) {
+      if (strictMasterExists) {
+        // First user is always the sole master; all subsequent signups are active editors immediately
         role = 'editor';
-        status = 'pending';
       }
 
-      // Default 7 days validity for users created on demo domain
+      // 7-day auto-expiring validity on demo domain; 30-day informational trialEndDate on standard signups (never auto-deactivates)
       const validity = isDemo
         ? Timestamp.fromDate(new Date(Date.now() + 7 * 24 * 60 * 60 * 1000))
         : null;
+      const trialEndDate =
+        !isDemo && strictMasterExists
+          ? Timestamp.fromDate(new Date(Date.now() + 30 * 24 * 60 * 60 * 1000))
+          : null;
 
       const shareId = `U-${Math.random().toString(36).substring(2, 10).toUpperCase()}`;
       const derivedUsername = email.split('@')[0].toLowerCase();
@@ -149,6 +147,7 @@ export default function SignupPage() {
         status,
         accountStatus: 'active',
         validity,
+        trialEndDate,
         isDemoUser: isDemo,
         accountType: isDemo ? 'demo' : 'permanent',
         isPermanent: !isDemo,
@@ -175,34 +174,11 @@ export default function SignupPage() {
         }
       }
 
-      if (status === 'pending') {
-        console.log('🚀 [SIGNUP] 8. Account is pending. Calling signOut...');
-        // Sign out immediately so session is not created
-        await signOut(auth);
-        console.log('🚀 [SIGNUP] 9. SignOut completed. Clearing session cookies...');
-        Cookies.remove('uid', { path: '/' });
-        Cookies.remove('role', { path: '/' });
-        
-        setSignupSuccess(true);
-
-        // Reset input fields and clear loading state
-        setFirstName('');
-        setLastName('');
-        setEmail('');
-        setPassword('');
-        setLoading(false);
-
-        console.log('🚀 [SIGNUP] 10. Signup successful. Setting 6s redirect to login...');
-        setTimeout(() => {
-          router.push('/user/login');
-        }, 6000);
-      } else {
-        console.log('🚀 [SIGNUP] 8. Account is active (master or demo). Setting cookies and redirecting to home...');
-        Cookies.set('uid', user.uid, { expires: 7, path: '/' });
-        Cookies.set('role', role, { expires: 7, path: '/' });
-        Cookies.remove('guest_uid', { path: '/' });
-        router.push('/');
-      }
+      console.log('🚀 [SIGNUP] 8. Account is active. Setting cookies and redirecting to home...');
+      Cookies.set('uid', user.uid, { expires: 7, path: '/' });
+      Cookies.set('role', role, { expires: 7, path: '/' });
+      Cookies.remove('guest_uid', { path: '/' });
+      router.push('/');
     } catch (err) {
       console.error('🚀 [SIGNUP] ❌ Catch block caught error:', err);
       if (err instanceof Error) {
@@ -283,14 +259,8 @@ export default function SignupPage() {
             </Typography>
           </Box>
 
-          {signupSuccess ? (
-            <Alert severity="success" sx={{ mb: 3, borderRadius: 3, fontWeight: 600 }}>
-              <AlertTitle sx={{ fontWeight: 800 }}>🎉 Account Created</AlertTitle>
-              Your account has been created and is pending approval by the administrator. Please try logging in after some time. Redirecting to login page...
-            </Alert>
-          ) : (
-            <>
-              {isGuest && currentUser && (
+          <>
+            {isGuest && currentUser && (
                 <Alert severity="info" sx={{ mb: 3, borderRadius: 3, fontWeight: 600 }}>
                   <AlertTitle sx={{ fontWeight: 800 }}>🔄 Migrate Your Data</AlertTitle>
                   You&apos;re currently using MyOrbit as a guest. Sign up now to save
@@ -422,8 +392,7 @@ export default function SignupPage() {
                   </Link>
                 </Typography>
               </Box>
-            </>
-          )}
+          </>
         </Paper>
       </Fade>
     </Box>
