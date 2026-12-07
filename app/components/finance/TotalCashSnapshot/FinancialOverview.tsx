@@ -1,9 +1,16 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { AnimatePresence, motion } from 'framer-motion';
-import { ChevronDown, ChevronRight, Eye, EyeOff } from 'lucide-react';
+import { ChevronDown, ChevronRight, Eye, EyeOff, X } from 'lucide-react';
+
+export interface BreakdownSourceEntry {
+  id: string;
+  walletName: string;
+  envelopeName?: string;
+  amount: number;
+}
 
 export interface FinancialOverviewItem {
   key: 'spendable' | 'reserved' | 'savings' | 'amanat' | string;
@@ -17,6 +24,7 @@ export interface FinancialOverviewItem {
   lightText?: string;
   lightTint?: string;
   lightRing?: string;
+  sources?: BreakdownSourceEntry[];
 }
 
 export interface FinancialOverviewData {
@@ -95,10 +103,21 @@ export default function FinancialOverview({
   isDark = true,
 }: FinancialOverviewProps) {
   const [showBreakdown, setShowBreakdown] = useState(false);
+  const [selectedCategoryKey, setSelectedCategoryKey] = useState<string | null>(null);
   const { total, items } = data;
   const spendable = items.find((i) => i.key === 'spendable');
   const displayRs = (n: number) => (balancesVisible ? formatRs(n) : 'Rs. •••••');
   const visibleSegments = items.filter((item) => total > 0 && item.amount > 0);
+  const selectedItem = items.find((i) => i.key === selectedCategoryKey) ?? null;
+
+  useEffect(() => {
+    if (!selectedCategoryKey) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSelectedCategoryKey(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [selectedCategoryKey]);
 
   return (
     <div
@@ -242,30 +261,39 @@ export default function FinancialOverview({
                     const amountText = isDark ? item.text : item.lightText ?? lightStyle.text;
 
                     return (
-                      <li
-                        key={item.key}
-                        className={`flex items-center justify-between rounded-2xl px-4 py-3.5 ring-1 ring-inset transition hover:scale-[1.01] ${rowTint} ${rowRing} ${
-                          isMain ? (isDark ? 'shadow-lg shadow-green-500/10' : 'shadow-sm shadow-green-500/10') : ''
-                        }`}
-                      >
-                        <div className="flex items-center gap-3">
-                          <span
-                            className={`h-3.5 w-3.5 rounded-full ${item.dot} ring-4 ${
-                              isDark ? 'ring-white/5' : 'ring-black/5'
-                            }`}
-                          />
-                          <div className="leading-tight">
-                            <p className={`text-base font-semibold ${isDark ? 'text-white' : 'text-slate-900'}`}>
-                              {item.label}
-                            </p>
-                            <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                              {pct}% of total
-                            </p>
+                      <li key={item.key}>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedCategoryKey(item.key)}
+                          className={`w-full flex items-center justify-between rounded-2xl px-4 py-3.5 ring-1 ring-inset transition hover:scale-[1.01] cursor-pointer text-left ${rowTint} ${rowRing} ${
+                            isMain ? (isDark ? 'shadow-lg shadow-green-500/10' : 'shadow-sm shadow-green-500/10') : ''
+                          }`}
+                        >
+                          <div className="flex items-center gap-3">
+                            <span
+                              className={`h-3.5 w-3.5 rounded-full ${item.dot} ring-4 ${
+                                isDark ? 'ring-white/5' : 'ring-black/5'
+                              }`}
+                            />
+                            <div className="leading-tight">
+                              <p className={`text-base font-semibold ${isDark ? 'text-white' : 'text-slate-900'}`}>
+                                {item.label}
+                              </p>
+                              <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                                {pct}% of total · Tap for details
+                              </p>
+                            </div>
                           </div>
-                        </div>
-                        <p className={`text-lg font-bold tabular-nums ${amountText}`}>
-                          {displayRs(item.amount)}
-                        </p>
+                          <div className="flex items-center gap-1.5">
+                            <p className={`text-lg font-bold tabular-nums ${amountText}`}>
+                              {displayRs(item.amount)}
+                            </p>
+                            <ChevronRight
+                              size={15}
+                              className={isDark ? 'text-slate-400' : 'text-slate-500'}
+                            />
+                          </div>
+                        </button>
                       </li>
                     );
                   })}
@@ -303,6 +331,99 @@ export default function FinancialOverview({
           </p>
         </div>
       </div>
+
+      {/* Category Source Breakdown Dialog */}
+      {selectedItem && (
+        <div
+          className="fixed inset-0 z-[1300] flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs p-0 sm:p-4"
+          onMouseDown={(e) => e.target === e.currentTarget && setSelectedCategoryKey(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-label={`${selectedItem.label} breakdown`}
+        >
+          <div
+            className={`w-full sm:max-w-md max-h-[85vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl border p-5 shadow-2xl ${
+              isDark
+                ? 'border-white/10 bg-[#1f2430] text-white'
+                : 'border-slate-200 bg-white text-slate-900'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2 pb-3 border-b border-white/10">
+              <div className="flex items-center gap-2.5">
+                <span className={`h-3.5 w-3.5 rounded-full ${selectedItem.dot}`} />
+                <div>
+                  <h3 className="text-base font-bold leading-tight">{selectedItem.label}</h3>
+                  <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                    Sources across your wallets &amp; envelopes
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedCategoryKey(null)}
+                aria-label="Close breakdown"
+                className={`rounded-full p-1.5 cursor-pointer ${
+                  isDark ? 'text-slate-400 hover:bg-white/10 hover:text-white' : 'text-slate-500 hover:bg-slate-100'
+                }`}
+              >
+                <X size={17} />
+              </button>
+            </div>
+
+            <div className="mt-4">
+              <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                Total {selectedItem.label}
+              </p>
+              <p className="mt-0.5 text-2xl font-extrabold tabular-nums">
+                {displayRs(selectedItem.amount)}
+              </p>
+            </div>
+
+            <ul className="mt-4 space-y-2">
+              {(!selectedItem.sources || selectedItem.sources.length === 0) ? (
+                <li
+                  className={`rounded-2xl border p-4 text-center text-xs ${
+                    isDark ? 'border-white/10 bg-[#282e3d] text-slate-400' : 'border-slate-200 bg-slate-50 text-slate-500'
+                  }`}
+                >
+                  No funds in {selectedItem.label.toLowerCase()} yet.
+                </li>
+              ) : (
+                [...selectedItem.sources]
+                  .sort((a, b) => b.amount - a.amount)
+                  .map((src) => {
+                    const share =
+                      selectedItem.amount > 0
+                        ? Math.round((src.amount / selectedItem.amount) * 100)
+                        : 0;
+                    return (
+                      <li
+                        key={src.id}
+                        className={`flex items-center justify-between gap-3 rounded-2xl px-3.5 py-2.5 border ${
+                          isDark
+                            ? 'border-white/10 bg-[#282e3d]'
+                            : 'border-slate-200 bg-slate-50'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-semibold">
+                            {src.walletName}
+                          </p>
+                          <p className={`truncate text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                            {src.envelopeName || 'Main balance'} · {share}%
+                          </p>
+                        </div>
+                        <span className="shrink-0 text-sm font-bold tabular-nums">
+                          {displayRs(src.amount)}
+                        </span>
+                      </li>
+                    );
+                  })
+              )}
+            </ul>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

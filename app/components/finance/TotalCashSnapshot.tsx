@@ -52,7 +52,10 @@ import LiabilityDialog from './TotalCashSnapshot/LiabilityDialog';
 import TransactionHistory from './TotalCashSnapshot/TransactionHistory';
 import CreateWalletModal from './TotalCashSnapshot/CreateWalletModal';
 import WalletDetailsModal from './TotalCashSnapshot/WalletDetailsModal';
-import FinancialOverview, { type FinancialOverviewData } from './TotalCashSnapshot/FinancialOverview';
+import FinancialOverview, {
+  type BreakdownSourceEntry,
+  type FinancialOverviewData,
+} from './TotalCashSnapshot/FinancialOverview';
 import MonthlyMoneyOverview from './TotalCashSnapshot/MonthlyMoneyOverview';
 import ExpenseAnalytics, {
   mapExpenseCategoryToId,
@@ -504,8 +507,69 @@ function computeOverviewBreakdown(snapshot: TotalCashSnapshot): FinancialOvervie
   let savings = 0;
   let amanat = 0;
 
+  const sourcesByKey: Record<'spendable' | 'reserved' | 'savings' | 'amanat', BreakdownSourceEntry[]> = {
+    spendable: [],
+    reserved: [],
+    savings: [],
+    amanat: [],
+  };
+
+  const addBucket = (
+    bucket: 'spendable' | 'reserved' | 'savings' | 'amanat',
+    amt: number,
+    id: string,
+    walletName: string,
+    envelopeName?: string
+  ) => {
+    if (amt <= 0) return;
+    if (bucket === 'spendable') spendable += amt;
+    else if (bucket === 'reserved') reserved += amt;
+    else if (bucket === 'savings') savings += amt;
+    else amanat += amt;
+    sourcesByKey[bucket].push({ id, walletName, envelopeName, amount: amt });
+  };
+
+  const BUILTIN_LABELS: Record<string, string> = {
+    in_hand: 'Cash in Hand',
+    easypaisa: 'Easypaisa',
+    jazzcash: 'JazzCash',
+    other: 'Personal Spending',
+  };
+
   const { sources, sourceOwnership } = snapshot;
   const savingsRegex = /saving|emergency|goal|fund|invest/i;
+
+  const classifyBucketForAllocation = (
+    a: NonNullable<NonNullable<TotalCashSnapshot['sourceOwnership']>[string]['allocations']>[number],
+    walletLocked: boolean,
+    isSavingsWallet: boolean
+  ): 'spendable' | 'reserved' | 'savings' | 'amanat' | 'legacy' => {
+    const ownerLower = (a.owner || '').trim().toLowerCase();
+    const isSelf = ownerLower === 'you' || ownerLower === 'self' || ownerLower === '';
+    const isSavingsAlloc = isSavingsWallet || savingsRegex.test(a.purpose || '');
+
+    if (a.fundState === 'amanat' || a.availabilityStatus === 'external') return 'amanat';
+    if (
+      a.fundState === 'savings' ||
+      a.availabilityStatus === 'savings' ||
+      ownerLower === 'savings'
+    ) {
+      return 'savings';
+    }
+    if (
+      a.fundState === 'reserved' ||
+      a.availabilityStatus === 'reserved' ||
+      ownerLower === 'reserved'
+    ) {
+      return 'reserved';
+    }
+    if (a.fundState === 'spendable') {
+      return walletLocked || a.isLocked ? 'reserved' : 'spendable';
+    }
+    if (!isSelf) return 'amanat';
+    if (walletLocked || a.isLocked) return isSavingsAlloc ? 'savings' : 'reserved';
+    return 'legacy';
+  };
 
   const classifyWallet = (key: string, label: string, grossAmount: number, isCustom = false) => {
     if (!grossAmount || grossAmount <= 0) return;
@@ -513,68 +577,60 @@ function computeOverviewBreakdown(snapshot: TotalCashSnapshot): FinancialOvervie
     const isSavingsWallet = savingsRegex.test(`${o?.purpose || ''} ${label}`);
 
     if (o?.allocations && o.allocations.length > 0) {
+      // Separate default envelope (unallocated remainder) from custom envelopes so stale default amounts never steal from custom envelopes
+      const isDefaultRow = (a: (typeof o.allocations)[number]) =>
+        Boolean(
+          a.id?.startsWith('default_') ||
+            (a.purpose && a.purpose.toLowerCase() === label.toLowerCase())
+        );
+
+      const defaultRow = o.allocations.find(isDefaultRow);
+      const customRows = o.allocations.filter((a) => !isDefaultRow(a));
+
       let remainingWallet = grossAmount;
-      o.allocations.forEach((a) => {
+      customRows.forEach((a, idx) => {
         const rawAmt = Number(a.amount) || 0;
         if (rawAmt <= 0 || remainingWallet <= 0) return;
         const aAmt = Math.min(rawAmt, remainingWallet);
         remainingWallet -= aAmt;
 
-        const ownerLower = (a.owner || '').trim().toLowerCase();
-        const isSelf = ownerLower === 'you' || ownerLower === 'self' || ownerLower === '';
+        const envLabel = a.purpose || `Envelope ${idx + 1}`;
+        const bucket = classifyBucketForAllocation(a, Boolean(o.isLocked), isSavingsWallet);
+        if (bucket !== 'legacy') {
+          addBucket(bucket, aAmt, `${key}_${a.id || idx}`, label, envLabel);
+          return;
+        }
+
         const isSavingsAlloc = isSavingsWallet || savingsRegex.test(a.purpose || '');
-
-        // 1. Respect explicit 4-state fundState / availabilityStatus first
-        if (a.fundState === 'amanat' || a.availabilityStatus === 'external') {
-          amanat += aAmt;
-          return;
+        const res = Math.min(aAmt, Number(a.reservedAmount) || 0);
+        const usable = Math.max(0, aAmt - res);
+        if (res > 0) {
+          addBucket(
+            isSavingsAlloc ? 'savings' : 'reserved',
+            res,
+            `${key}_${a.id || idx}_res`,
+            label,
+            envLabel
+          );
         }
-        if (
-          a.fundState === 'savings' ||
-          a.availabilityStatus === 'savings' ||
-          ownerLower === 'savings'
-        ) {
-          savings += aAmt;
-          return;
-        }
-        if (
-          a.fundState === 'reserved' ||
-          a.availabilityStatus === 'reserved' ||
-          ownerLower === 'reserved'
-        ) {
-          reserved += aAmt;
-          return;
-        }
-        if (a.fundState === 'spendable') {
-          if (o.isLocked || a.isLocked) reserved += aAmt;
-          else spendable += aAmt;
-          return;
-        }
-
-        // 2. Fallback for legacy allocations without explicit fundState
-        if (!isSelf) {
-          amanat += aAmt;
-        } else if (o.isLocked || a.isLocked) {
-          if (isSavingsAlloc) savings += aAmt;
-          else reserved += aAmt;
-        } else {
-          const res = Math.min(aAmt, Number(a.reservedAmount) || 0);
-          const usable = Math.max(0, aAmt - res);
-          if (res > 0) {
-            if (isSavingsAlloc) savings += res;
-            else reserved += res;
-          }
-          spendable += usable;
+        if (usable > 0) {
+          addBucket('spendable', usable, `${key}_${a.id || idx}_use`, label, envLabel);
         }
       });
 
       const remainder = Math.max(0, remainingWallet);
       if (remainder > 0) {
+        if (defaultRow) {
+          const bucket = classifyBucketForAllocation(defaultRow, Boolean(o.isLocked), isSavingsWallet);
+          if (bucket !== 'legacy') {
+            addBucket(bucket, remainder, `${key}_default`, label, defaultRow.purpose || 'Main balance');
+            return;
+          }
+        }
         if (o.isLocked) {
-          if (isSavingsWallet) savings += remainder;
-          else reserved += remainder;
+          addBucket(isSavingsWallet ? 'savings' : 'reserved', remainder, `${key}_default`, label, 'Locked balance');
         } else {
-          spendable += remainder;
+          addBucket('spendable', remainder, `${key}_default`, label, 'Main balance');
         }
       }
       return;
@@ -582,23 +638,23 @@ function computeOverviewBreakdown(snapshot: TotalCashSnapshot): FinancialOvervie
 
     const isOwn = o ? (typeof o.hasOwnThisMoney === 'boolean' ? o.hasOwnThisMoney : !isCustom) : !isCustom;
     if (!isOwn) {
-      amanat += grossAmount;
+      addBucket('amanat', grossAmount, key, label, o?.ownerName ? `Amanat (${o.ownerName})` : 'Amanat');
       return;
     }
 
     if (o?.isLocked) {
-      if (isSavingsWallet) savings += grossAmount;
-      else reserved += grossAmount;
+      addBucket(isSavingsWallet ? 'savings' : 'reserved', grossAmount, key, label, 'Locked');
       return;
     }
 
     const res = Math.min(grossAmount, Number(o?.reservedAmount) || 0);
     const usable = Math.max(0, grossAmount - res);
     if (res > 0) {
-      if (isSavingsWallet) savings += res;
-      else reserved += res;
+      addBucket(isSavingsWallet ? 'savings' : 'reserved', res, `${key}_res`, label, 'Reserved');
     }
-    spendable += usable;
+    if (usable > 0) {
+      addBucket('spendable', usable, `${key}_use`, label, 'Main balance');
+    }
   };
 
   if (sources) {
@@ -617,7 +673,7 @@ function computeOverviewBreakdown(snapshot: TotalCashSnapshot): FinancialOvervie
         }
       } else if (typeof val === 'number') {
         const isBackedVirtual = Boolean(sourceOwnership?.[key]?.parentWalletKey);
-        if (!isBackedVirtual) classifyWallet(key, key, val, false);
+        if (!isBackedVirtual) classifyWallet(key, BUILTIN_LABELS[key] || key, val, false);
       }
     }
   }
@@ -636,6 +692,7 @@ function computeOverviewBreakdown(snapshot: TotalCashSnapshot): FinancialOvervie
         text: 'text-green-400',
         tint: 'bg-green-500/10',
         ring: 'ring-green-500/40',
+        sources: sourcesByKey.spendable,
       },
       {
         key: 'reserved',
@@ -646,6 +703,7 @@ function computeOverviewBreakdown(snapshot: TotalCashSnapshot): FinancialOvervie
         text: 'text-blue-400',
         tint: 'bg-blue-500/10',
         ring: 'ring-blue-500/40',
+        sources: sourcesByKey.reserved,
       },
       {
         key: 'savings',
@@ -656,6 +714,7 @@ function computeOverviewBreakdown(snapshot: TotalCashSnapshot): FinancialOvervie
         text: 'text-amber-400',
         tint: 'bg-amber-500/10',
         ring: 'ring-amber-500/40',
+        sources: sourcesByKey.savings,
       },
       {
         key: 'amanat',
@@ -666,6 +725,7 @@ function computeOverviewBreakdown(snapshot: TotalCashSnapshot): FinancialOvervie
         text: 'text-slate-300',
         tint: 'bg-slate-400/10',
         ring: 'ring-slate-400/40',
+        sources: sourcesByKey.amanat,
       },
     ],
   };
