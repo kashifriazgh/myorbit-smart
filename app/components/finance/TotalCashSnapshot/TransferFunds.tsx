@@ -103,13 +103,17 @@ function resolveWalletEnvelopes(
   const hasCustom = allocs.length > 1 || !allocs[0].id.startsWith('default_');
   if (!hasCustom) return [];
 
-  const allocatedSum = allocs.reduce((s, a) => s + (Number(a.amount) || 0), 0);
-  const unallocatedDiff = Math.max(0, walletBalance - allocatedSum);
+  const customAllocatedSum = allocs.reduce(
+    (s, a, idx) =>
+      a.id.startsWith('default_') || idx === 0 ? s : s + (Number(a.amount) || 0),
+    0
+  );
+  const defaultBalance = Math.max(0, walletBalance - customAllocatedSum);
 
   return allocs.map((a, idx) => {
     const isDefault = a.id.startsWith('default_') || idx === 0;
     const baseAmt = Number(a.amount) || 0;
-    const effectiveAmt = isDefault ? baseAmt + unallocatedDiff : baseAmt;
+    const effectiveAmt = isDefault ? defaultBalance : baseAmt;
     const ownerLower = (a.owner || '').trim().toLowerCase();
 
     let fundState: FundOwnershipState = 'spendable';

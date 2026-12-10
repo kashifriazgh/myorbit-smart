@@ -430,74 +430,10 @@ export function computeTotalAmount(snapshot: TotalCashSnapshot): number {
   return total;
 }
 
-/** Compute the amount available to spend */
+/** Compute the amount available to spend (single source of truth shared with overview breakdown) */
 export function computeAvailableToSpend(snapshot: TotalCashSnapshot): number {
-  let available = 0;
-  const { sources, sourceOwnership } = snapshot;
-  if (!sources) return 0;
-
-  const calculateWalletSpendable = (key: string, grossAmount: number, isCustom = false) => {
-    const o = sourceOwnership?.[key];
-    if (!o) return isCustom ? 0 : grossAmount;
-
-    // Security lock: completely restricts operations
-    if (o.isLocked) return 0;
-
-    // Check multi-allocations if defined
-    const allocations = o.allocations;
-    if (allocations && allocations.length > 0) {
-      let allocSpendable = 0;
-      allocations.forEach((a) => {
-        if (a.isLocked) return;
-        if (
-          a.fundState === 'reserved' ||
-          a.fundState === 'savings' ||
-          a.fundState === 'amanat' ||
-          a.availabilityStatus === 'reserved' ||
-          a.availabilityStatus === 'savings' ||
-          a.availabilityStatus === 'external'
-        ) {
-          return;
-        }
-        const ownerLower = (a.owner || '').trim().toLowerCase();
-        const isSelf = ownerLower === 'you' || ownerLower === 'self';
-        if (a.fundState === 'spendable' || isSelf) {
-          const usable = Math.max(0, a.amount - (a.reservedAmount || 0));
-          allocSpendable += usable;
-        }
-      });
-      return allocSpendable;
-    }
-
-    // Single ownership check
-    const isOwn = typeof o.hasOwnThisMoney === 'boolean' ? o.hasOwnThisMoney : !isCustom;
-    if (!isOwn) return 0;
-
-    // Deduct reserved amount
-    const reserved = Number(o.reservedAmount) || 0;
-    return Math.max(0, grossAmount - reserved);
-  };
-
-  for (const [key, val] of Object.entries(sources)) {
-    if (key === 'bank' && typeof val === 'object' && val !== null) {
-      for (const [bankName, bankAmt] of Object.entries(val as Record<string, number>)) {
-        const fullKey = `bank:${bankName}`;
-        const isBackedVirtual = Boolean(sourceOwnership?.[fullKey]?.parentWalletKey);
-        if (!isBackedVirtual) available += calculateWalletSpendable(fullKey, bankAmt, false);
-      }
-    } else if (key === 'custom' && typeof val === 'object' && val !== null) {
-      for (const [customName, customAmt] of Object.entries(val as Record<string, number>)) {
-        const fullKey = `custom:${customName}`;
-        const isBackedVirtual = Boolean(sourceOwnership?.[fullKey]?.parentWalletKey);
-        if (!isBackedVirtual) available += calculateWalletSpendable(fullKey, customAmt, true);
-      }
-    } else if (typeof val === 'number') {
-      const isBackedVirtual = Boolean(sourceOwnership?.[key]?.parentWalletKey);
-      if (!isBackedVirtual) available += calculateWalletSpendable(key, val, false);
-    }
-  }
-
-  return available;
+  const overview = computeOverviewBreakdown(snapshot);
+  return overview.items.find((i) => i.key === 'spendable')?.amount ?? 0;
 }
 
 /** Partition non-virtual funds into Spendable, Reserved, Savings allocation, and Amanat */
