@@ -229,3 +229,31 @@ export const EXPENSE_CATEGORY_META: Record<
 );
 
 export const PAKISTANI_EXPENSE_CATEGORIES = STANDARD_EXPENSE_CATEGORIES.map((c) => c.name);
+
+export interface AppDeploymentDomain {
+  url: string;
+  version?: 'latest' | string;
+  maxUsers?: number;
+}
+
+export const MAX_USERS_PER_DOMAIN = 30;
+
+export const APP_DEPLOYMENT_DOMAINS: readonly AppDeploymentDomain[] = [
+  { url: 'https://www.myorbit-smart-1.netlify.app', maxUsers: MAX_USERS_PER_DOMAIN },
+  { url: 'https://www.myorbit-smart-2.netlify.app', version: 'latest', maxUsers: MAX_USERS_PER_DOMAIN },
+];
+
+/**
+ * Normalize a URL or hostname so variations like
+ * "https://www.myorbit-smart-1.netlify.app", "https://myorbit-smart-1.netlify.app",
+ * and "myorbit-smart-1.netlify.app" all match consistently.
+ */
+export function normalizeDomainHost(raw?: string | null): string {
+  if (!raw) return '';
+  let value = raw.trim().toLowerCase();
+  value = value.replace(/^https?:\/\//, '');
+  value = value.split('/')[0].split('?')[0].split('#')[0];
+  value = value.replace(/:\d+$/, '');
+  value = value.replace(/^www\./, '');
+  return value;
+}

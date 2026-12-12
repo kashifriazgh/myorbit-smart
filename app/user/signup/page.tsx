@@ -42,6 +42,11 @@ import { useAuth } from '@/app/lib/context/userContext';
 import Cookies from 'js-cookie';
 import { migrateGuestDataToUser } from '@/app/lib/guestDataMigration';
 import { isDemoDomain } from '@/app/lib/guestUser';
+import {
+  APP_DEPLOYMENT_DOMAINS,
+  MAX_USERS_PER_DOMAIN,
+  normalizeDomainHost,
+} from '@/app/lib/constant';
 
 export default function SignupPage() {
   const router = useRouter();
@@ -58,18 +63,42 @@ export default function SignupPage() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [checking, setChecking] = useState(true);
+  const [domainFullRedirectUrl, setDomainFullRedirectUrl] = useState<string | null>(null);
 
   const [patienceNotice, setPatienceNotice] = useState(false);
 
-  // 🔍 Check if master already exists
+  // 🔍 Check master status & whether current domain has reached the max user limit
   useEffect(() => {
     const checkStatus = async () => {
       try {
-        const masterQuery = query(
-          collection(db, 'users'),
-          where('role', '==', 'master')
-        );
-        await getDocs(masterQuery);
+        const usersSnap = await getDocs(collection(db, 'users'));
+        const currentHost =
+          typeof window !== 'undefined' ? normalizeDomainHost(window.location.hostname) : '';
+
+        if (currentHost) {
+          let domainCount = 0;
+          usersSnap.forEach((d) => {
+            const data = d.data() as { signupDomain?: string };
+            if (normalizeDomainHost(data.signupDomain) === currentHost) {
+              domainCount += 1;
+            }
+          });
+
+          const currentShard = APP_DEPLOYMENT_DOMAINS.find(
+            (item) => normalizeDomainHost(item.url) === currentHost
+          );
+          const limit = currentShard?.maxUsers ?? MAX_USERS_PER_DOMAIN;
+
+          if (domainCount >= limit) {
+            const nextShard = APP_DEPLOYMENT_DOMAINS.find(
+              (item) =>
+                item.version === 'latest' && normalizeDomainHost(item.url) !== currentHost
+            );
+            if (nextShard) {
+              setDomainFullRedirectUrl(`${nextShard.url.replace(/\/+$/, '')}/user/signup`);
+            }
+          }
+        }
       } catch (err) {
         console.error(err);
         setError('Failed to check user status.');
@@ -82,6 +111,9 @@ export default function SignupPage() {
   }, []);
 
   const handleSignup = async () => {
+    if (domainFullRedirectUrl) {
+      return setError('This server has reached its user capacity. Please continue signup on the new server link above.');
+    }
     if (!firstName || !lastName || !email || !password) {
       return setError('All fields are required.');
     }
@@ -268,6 +300,33 @@ export default function SignupPage() {
                 </Alert>
               )}
 
+              {domainFullRedirectUrl ? (
+                <Alert
+                  severity="warning"
+                  sx={{ mb: 3, borderRadius: 3, fontWeight: 600 }}
+                >
+                  <AlertTitle sx={{ fontWeight: 800 }}>Server Capacity Reached</AlertTitle>
+                  This domain has reached its {MAX_USERS_PER_DOMAIN}-user limit. Please create your
+                  account on our latest server instead:
+                  <Box mt={2}>
+                    <Button
+                      component="a"
+                      href={domainFullRedirectUrl}
+                      variant="contained"
+                      fullWidth
+                      sx={{
+                        borderRadius: 2.5,
+                        fontWeight: 700,
+                        textTransform: 'none',
+                        background: 'linear-gradient(135deg, #ec4899 0%, #f43f5e 100%)',
+                      }}
+                    >
+                      Continue Signup on Latest Server →
+                    </Button>
+                  </Box>
+                </Alert>
+              ) : (
+              <>
               {error && (
                 <Alert severity="error" sx={{ mb: 3, borderRadius: 3, fontWeight: 600 }}>
                   {error}
@@ -375,6 +434,8 @@ export default function SignupPage() {
                   </Typography>
                 )}
               </form>
+              </>
+              )}
 
               <Divider sx={{ my: 3 }}>
                 <Typography variant="body2" color="text.secondary" fontWeight="500">

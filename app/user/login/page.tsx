@@ -7,6 +7,7 @@ import { doc, getDoc, updateDoc } from 'firebase/firestore';
 import { userAuth as auth, userDb as db } from '@/app/lib/firebase';
 import Cookies from 'js-cookie';
 import { isDemoDomain, isValidityExpired } from '@/app/lib/guestUser';
+import { APP_DEPLOYMENT_DOMAINS, normalizeDomainHost } from '@/app/lib/constant';
 import {
   Box,
   Button,
@@ -41,6 +42,10 @@ export default function LoginPage() {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [wrongDomainInfo, setWrongDomainInfo] = useState<{
+    host: string;
+    loginUrl: string;
+  } | null>(null);
 
   const [snack, setSnack] = useState<{
     message: string;
@@ -64,6 +69,7 @@ export default function LoginPage() {
     }
 
     setLoading(true);
+    setWrongDomainInfo(null);
 
     try {
       const userCred = await signInWithEmailAndPassword(auth, email, password);
@@ -76,6 +82,27 @@ export default function LoginPage() {
 
       const userData = userDoc.data();
       const isDemo = isDemoDomain();
+
+      // Enforce domain binding: user must sign in on the same domain they signed up on
+      const currentHost =
+        typeof window !== 'undefined' ? normalizeDomainHost(window.location.hostname) : '';
+      const registeredHost = normalizeDomainHost(userData.signupDomain);
+      const isLocal = currentHost === 'localhost' || currentHost === '127.0.0.1';
+
+      if (!isLocal && registeredHost && currentHost && registeredHost !== currentHost) {
+        await signOut(auth);
+        const matchedShard = APP_DEPLOYMENT_DOMAINS.find(
+          (d) => normalizeDomainHost(d.url) === registeredHost
+        );
+        const baseUrl = matchedShard
+          ? matchedShard.url.replace(/\/+$/, '')
+          : `https://${registeredHost}`;
+        setWrongDomainInfo({
+          host: registeredHost,
+          loginUrl: `${baseUrl}/user/login`,
+        });
+        throw new Error(`Your account belongs to ${registeredHost}. Please sign in there.`);
+      }
 
       if (userData.role !== 'master') {
         // 1. Pending check (Bypassed if visiting on demo domain https://myorbitdemo.netlify.app/)
@@ -131,15 +158,16 @@ export default function LoginPage() {
       setTimeout(() => {
         router.push('/');
       }, 1000);
-    } catch (err) {
+    } catch (err: unknown) {
       console.error(err);
-      let message = 'Login failed. Please try again.';
+      const firebaseErr = err as { code?: string; message?: string };
+      let message = firebaseErr?.message || 'Login failed. Please try again.';
 
-      if (err.code === 'auth/invalid-credential')
+      if (firebaseErr?.code === 'auth/invalid-credential')
         message = 'Invalid email or password.';
-      if (err.code === 'auth/network-request-failed')
+      if (firebaseErr?.code === 'auth/network-request-failed')
         message = 'Network error. Check your connection.';
-      if (err.code === 'auth/too-many-requests')
+      if (firebaseErr?.code === 'auth/too-many-requests')
         message = 'Too many attempts. Try again later.';
 
       setSnack({ message, type: 'error', open: true });
@@ -201,6 +229,30 @@ export default function LoginPage() {
               Enter your credentials to access your account
             </Typography>
           </Box>
+
+          {wrongDomainInfo && (
+            <Alert severity="warning" sx={{ mb: 3, borderRadius: 3, fontWeight: 600 }}>
+              Your account belongs to <strong>{wrongDomainInfo.host}</strong>. Please sign in on
+              that server to access your data.
+              <Box mt={1.5}>
+                <Button
+                  component="a"
+                  href={wrongDomainInfo.loginUrl}
+                  variant="contained"
+                  size="small"
+                  fullWidth
+                  sx={{
+                    borderRadius: 2,
+                    fontWeight: 700,
+                    textTransform: 'none',
+                    background: 'linear-gradient(135deg, #6366f1 0%, #8b5cf6 100%)',
+                  }}
+                >
+                  Go to {wrongDomainInfo.host} →
+                </Button>
+              </Box>
+            </Alert>
+          )}
 
           <form onSubmit={handleLogin}>
             <TextField

@@ -177,28 +177,64 @@ export function extractPurchaseData(
 
     const isSavingsWallet = savingsRe.test(`${o?.purpose || ''} ${label}`);
     if (o?.allocations && o.allocations.length > 0) {
-      let allocSum = 0;
-      for (const a of o.allocations) {
-        const amt = Math.max(0, Number(a.amount) || 0);
-        if (!amt) continue;
-        allocSum += amt;
+      const isDefaultRow = (a: (typeof o.allocations)[number]) =>
+        Boolean(
+          a.id?.startsWith('default_') ||
+            (a.purpose && a.purpose.toLowerCase() === label.toLowerCase())
+        );
+
+      const defaultRow = o.allocations.find(isDefaultRow);
+      const customRows = o.allocations.filter((a) => !isDefaultRow(a));
+
+      const applyAlloc = (a: (typeof o.allocations)[number], amt: number) => {
+        if (amt <= 0) return;
         const owner = (a.owner || '').trim().toLowerCase();
-        if (a.fundState === 'amanat' || a.availabilityStatus === 'external' || (owner && owner !== 'you' && owner !== 'self' && owner !== 'reserved' && owner !== 'savings')) {
+        const isSelf = owner === 'you' || owner === 'self' || owner === '';
+        const isSavingsAlloc = isSavingsWallet || savingsRe.test(a.purpose || '');
+
+        if (a.fundState === 'amanat' || a.availabilityStatus === 'external') {
           amanat += amt;
         } else if (a.fundState === 'savings' || a.availabilityStatus === 'savings' || owner === 'savings') {
           savings += amt;
-        } else if (a.fundState === 'reserved' || a.availabilityStatus === 'reserved' || owner === 'reserved' || o.isLocked || a.isLocked) {
+        } else if (a.fundState === 'reserved' || a.availabilityStatus === 'reserved' || owner === 'reserved') {
           reserved += amt;
+        } else if (a.fundState === 'spendable') {
+          if (o.isLocked || a.isLocked) reserved += amt;
+          else spendable += amt;
+        } else if (!isSelf) {
+          amanat += amt;
+        } else if (o.isLocked || a.isLocked) {
+          if (isSavingsAlloc) savings += amt;
+          else reserved += amt;
         } else {
           const res = Math.min(amt, Math.max(0, Number(a.reservedAmount) || 0));
-          reserved += res;
+          if (res > 0) {
+            if (isSavingsAlloc) savings += res;
+            else reserved += res;
+          }
           spendable += amt - res;
         }
+      };
+
+      let remainingWallet = gross;
+      for (const a of customRows) {
+        const rawAmt = Math.max(0, Number(a.amount) || 0);
+        if (!rawAmt || remainingWallet <= 0) continue;
+        const amt = Math.min(rawAmt, remainingWallet);
+        remainingWallet -= amt;
+        applyAlloc(a, amt);
       }
-      const rem = Math.max(0, gross - allocSum);
+
+      const rem = Math.max(0, remainingWallet);
       if (rem > 0) {
-        if (o.isLocked) reserved += rem;
-        else spendable += rem;
+        if (defaultRow) {
+          applyAlloc(defaultRow, rem);
+        } else if (o.isLocked) {
+          if (isSavingsWallet) savings += rem;
+          else reserved += rem;
+        } else {
+          spendable += rem;
+        }
       }
       return;
     }

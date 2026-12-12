@@ -2098,12 +2098,14 @@ export default function TotalCashSnapshotComponent({
         </header>
 
         <main className="flex-1 flex flex-col gap-3.5">
-          {/* ── Quick Paid Expense Bar ── */}
-          <QuickExpense
-            onAdd={handleQuickAddExpense}
-            spendableWallets={spendableWalletsForQuickAdd}
-            isDark={isDark}
-          />
+          {/* ── Quick Paid Expense Bar (hidden when total across all wallets is 0) ── */}
+          {overviewData.total > 0 && (
+            <QuickExpense
+              onAdd={handleQuickAddExpense}
+              spendableWallets={spendableWalletsForQuickAdd}
+              isDark={isDark}
+            />
+          )}
 
           {/* ── Row 1: Financial Overview (Left 50%) + Expense Analytics (Right 50%) ── */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5 items-stretch">
