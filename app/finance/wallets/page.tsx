@@ -47,11 +47,12 @@ import SmartWalletDetailDialog, {
   type WalletDeleteOptions,
 } from '@/app/components/finance/TotalCashSnapshot/SmartWalletDetailDialog';
 import TransferFunds from '@/app/components/finance/TotalCashSnapshot/TransferFunds';
+import { getDemoOverviewData, getDemoWallets } from '@/app/lib/finance/demoData';
 
 const money = (amount: number) => `Rs. ${Number(amount || 0).toLocaleString('en-PK')}`;
 
 export default function WalletsPage() {
-  const { user } = useAuth();
+  const { user, isGuest } = useAuth();
   const { theme } = useCustomTheme();
   const isDark = theme?.mode === 'dark';
 
@@ -315,9 +316,18 @@ export default function WalletsPage() {
     return list;
   }, [snapshot, banksList, customHeadsList]);
 
+  const realTotalMoney = snapshot ? computeTotalAmount(snapshot) : 0;
+  const realAvailableSpendable = snapshot ? computeAvailableToSpend(snapshot) : 0;
+  const useDemoWallets = (!user || isGuest) && (!user || !loading) && realTotalMoney < 1;
+
+  const displayWalletsList = useMemo(
+    () => (useDemoWallets ? getDemoWallets() : walletsList),
+    [useDemoWallets, walletsList]
+  );
+
   // Filtered wallets
   const filteredWallets = useMemo(() => {
-    return walletsList.filter((w) => {
+    return displayWalletsList.filter((w) => {
       if (selectedType !== 'all' && w.walletType !== selectedType) return false;
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
@@ -329,10 +339,13 @@ export default function WalletsPage() {
       }
       return true;
     });
-  }, [walletsList, selectedType, searchQuery]);
+  }, [displayWalletsList, selectedType, searchQuery]);
 
-  const totalMoney = snapshot ? computeTotalAmount(snapshot) : 0;
-  const availableSpendable = snapshot ? computeAvailableToSpend(snapshot) : 0;
+  const demoOverview = useMemo(() => getDemoOverviewData(), []);
+  const totalMoney = useDemoWallets ? demoOverview.total : realTotalMoney;
+  const availableSpendable = useDemoWallets
+    ? (demoOverview.items.find((i) => i.key === 'spendable')?.amount ?? 0)
+    : realAvailableSpendable;
   const reservedOrOther = Math.max(0, totalMoney - availableSpendable);
 
   // Pre-selected action triggers
@@ -436,6 +449,8 @@ export default function WalletsPage() {
         sourceIncomeType: meta?.sourceIncomeType || null,
         fundState: meta?.fundState || 'spendable',
         walletName: bankName || customPaymentHeadName || source,
+        envelopeId: meta?.envelopeId || null,
+        envelopeName: meta?.envelopeName || null,
         balanceAfter: newWalletBalance,
         balanceSnapshot: newTotal,
         note: note || meta?.allocationLabel || meta?.sourceIncomeType || 'Money added',
@@ -479,6 +494,8 @@ export default function WalletsPage() {
       eventType?: FinancialEventType;
       expenseCategory?: string;
       subCategory?: string;
+      envelopeId?: string;
+      envelopeName?: string;
     }
   ) => {
     if (!snapshot || !user?.uid) return;
@@ -505,9 +522,40 @@ export default function WalletsPage() {
         (updatedSources[source] as number) = newWalletBalance;
       }
 
+      let updatedOwnership = snapshot.sourceOwnership;
+      if (meta?.envelopeId && snapshot.sourceOwnership) {
+        const walletKey = getSourceKey(source, bankName, customPaymentHeadName);
+        const existingOwner = snapshot.sourceOwnership[walletKey];
+        if (existingOwner?.allocations && existingOwner.allocations.length > 0) {
+          const nextAllocs = existingOwner.allocations.map((alloc) => {
+            if (alloc.id !== meta.envelopeId) return alloc;
+            const nextAmt = Math.max(0, (Number(alloc.amount) || 0) - amount);
+            const nextRes = Math.min(nextAmt, Math.max(0, (Number(alloc.reservedAmount) || 0) - amount));
+            return {
+              ...alloc,
+              amount: nextAmt,
+              reservedAmount: alloc.availabilityStatus === 'reserved' ? nextAmt : nextRes,
+            };
+          });
+          const nextTotalReserved = nextAllocs.reduce(
+            (sum, a) => sum + (Number(a.reservedAmount) || 0),
+            0
+          );
+          updatedOwnership = {
+            ...snapshot.sourceOwnership,
+            [walletKey]: {
+              ...existingOwner,
+              allocations: nextAllocs,
+              reservedAmount: nextTotalReserved,
+            },
+          };
+        }
+      }
+
       const newTotal = computeTotalAmount({
         ...snapshot,
         sources: updatedSources,
+        sourceOwnership: updatedOwnership,
       });
 
       await addDoc(collection(db, 'cashTransactions'), {
@@ -523,6 +571,8 @@ export default function WalletsPage() {
             : meta?.expenseCategory || 'General Expense',
         subCategory: meta?.subCategory || null,
         walletName: bankName || customPaymentHeadName || source,
+        envelopeId: meta?.envelopeId || null,
+        envelopeName: meta?.envelopeName || null,
         balanceAfter: newWalletBalance,
         balanceSnapshot: newTotal,
         note: note || meta?.expenseCategory || 'Expense deduction',
@@ -535,6 +585,7 @@ export default function WalletsPage() {
       const updatedSnapshot: TotalCashSnapshot = {
         ...snapshot,
         sources: updatedSources,
+        sourceOwnership: updatedOwnership,
         totalAmount: newTotal,
         updatedAt: new Date(),
       };
@@ -1267,6 +1318,8 @@ export default function WalletsPage() {
               fundState: opts?.fundState || 'spendable',
               allocationLabel: opts?.allocationLabel,
               amanatOwnerName: opts?.amanatOwnerName,
+              envelopeId: opts?.envelopeId,
+              envelopeName: opts?.envelopeName,
             }
           );
         }}
@@ -1284,6 +1337,8 @@ export default function WalletsPage() {
             {
               eventType: opts?.isAdjustment ? 'adjustment' : 'expense',
               expenseCategory: opts?.isAdjustment ? 'Balance Adjustment' : 'General Expense',
+              envelopeId: opts?.envelopeId,
+              envelopeName: opts?.envelopeName,
             }
           );
         }}

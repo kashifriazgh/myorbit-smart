@@ -406,6 +406,14 @@ export interface FinanceTask {
   createdAt?: Date | Timestamp;
 }
 
+export interface MonthlyDueDateEntry {
+  monthKey: string; // e.g. "2026-11" (year-0indexedMonth)
+  date: string;     // "YYYY-MM-DD"
+  day: number;      // 1-31
+  month: string;    // "Dec", "Jan", etc.
+  year: number;     // 2026, 2027, etc.
+}
+
 export interface PlannedExpense {
   id?: string;
   userId: string;
@@ -427,6 +435,7 @@ export interface PlannedExpense {
   >;
   dueDate: string | Date | Timestamp;
   dueDates?: string[];
+  monthlyDueDates?: MonthlyDueDateEntry[];
   paymentStatus: 'pending' | 'partially_paid' | 'paid' | 'overdue';
   walletId?: string;
   walletName?: string;

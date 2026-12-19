@@ -297,18 +297,18 @@ export default function ExpenseAnalytics({
           href={expensesHref}
           className="group flex items-start justify-between gap-2"
         >
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center justify-between gap-2">
               <p className={`text-xs sm:text-sm font-medium ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
                 Total expenses this month
               </p>
               <span
                 dir="rtl"
-                className={`text-sm sm:text-base font-semibold ${
-                  isDark ? 'text-slate-200' : 'text-slate-700'
+                className={`text-xs font-semibold ${
+                  isDark ? 'text-slate-400' : 'text-slate-500'
                 }`}
               >
-                میرے اخراجات
+                اخراجات
               </span>
             </div>
             <div className="mt-1 flex flex-wrap items-end gap-2">

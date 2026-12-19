@@ -37,7 +37,7 @@ function HomepageSkeleton({ isDark }: { isDark: boolean }) {
 }
 
 export default function Homepage() {
-  const { user, loading } = useAuth();
+  const { loading } = useAuth();
   const { theme } = useCustomTheme();
   const isDark = theme?.mode === 'dark';
 
@@ -49,10 +49,6 @@ export default function Homepage() {
   });
 
   if (loading && !hasCachedUser) {
-    return <HomepageSkeleton isDark={isDark} />;
-  }
-
-  if (!user && !hasCachedUser) {
     return <HomepageSkeleton isDark={isDark} />;
   }
 

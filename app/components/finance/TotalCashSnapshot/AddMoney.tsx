@@ -16,9 +16,11 @@ import {
 } from '@/app/lib/constant';
 import { db } from '@/app/lib/firebase';
 import {
+  addDoc,
   collection,
   getDocs,
   query,
+  serverTimestamp,
   where,
 } from 'firebase/firestore';
 import { useAuth } from '@/app/lib/context/userContext';
@@ -163,6 +165,53 @@ export default function AddMoney({
   // Bank-specific state
   const [banks, setBanks] = useState<Bank[]>([]);
   const [selectedBank, setSelectedBank] = useState<string>('');
+  const [showNewBankInput, setShowNewBankInput] = useState(false);
+  const [newBankName, setNewBankName] = useState('');
+  const [creatingBank, setCreatingBank] = useState(false);
+  const [newBankError, setNewBankError] = useState<string | null>(null);
+
+  const handleCreateBank = async () => {
+    const trimmed = newBankName.trim();
+    if (!trimmed) {
+      setNewBankError('Enter a bank name');
+      return;
+    }
+    const existing = banks.find(
+      (b) => b.name.trim().toLowerCase() === trimmed.toLowerCase()
+    );
+    if (existing?.id) {
+      setSelectedBank(existing.id);
+      setNewBankName('');
+      setShowNewBankInput(false);
+      setNewBankError(null);
+      return;
+    }
+    if (!user) return;
+    setCreatingBank(true);
+    setNewBankError(null);
+    try {
+      const ref = await addDoc(collection(db, 'banks'), {
+        userId: user.uid,
+        name: trimmed,
+        createdAt: serverTimestamp(),
+      });
+      const created: Bank = {
+        id: ref.id,
+        userId: user.uid,
+        name: trimmed,
+        createdAt: new Date(),
+      };
+      setBanks((prev) => [...prev, created]);
+      setSelectedBank(ref.id);
+      setNewBankName('');
+      setShowNewBankInput(false);
+    } catch (err) {
+      console.error('Failed to create bank:', err);
+      setNewBankError('Could not save bank name. Please try again.');
+    } finally {
+      setCreatingBank(false);
+    }
+  };
 
   // Custom payment head state
   const [customPaymentHeads, setCustomPaymentHeads] = useState<CustomPaymentHead[]>([]);
@@ -761,12 +810,59 @@ export default function AddMoney({
             {/* Bank Sub-selector (compact cards when <= 4 banks so balances show immediately) */}
             {source === 'bank' && (
               <div className="mt-2.5 space-y-2 rounded-2xl border border-white/10 bg-slate-900/60 p-3">
-                <label className="block text-[11px] font-bold uppercase text-slate-400">
-                  Select Bank Account
-                </label>
+                <div className="flex items-center justify-between gap-2">
+                  <label className="block text-[11px] font-bold uppercase text-slate-400">
+                    Select Bank Account
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowNewBankInput((prev) => !prev);
+                      setNewBankError(null);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg bg-blue-500/15 px-2 py-1 text-[11px] font-semibold text-blue-300 transition hover:bg-blue-500/25 cursor-pointer"
+                  >
+                    {showNewBankInput ? 'Cancel' : '+ New Bank'}
+                  </button>
+                </div>
+
+                {showNewBankInput && (
+                  <div className="space-y-1.5 rounded-xl border border-blue-500/30 bg-slate-950/90 p-2.5">
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={newBankName}
+                        onChange={(e) => {
+                          setNewBankName(e.target.value);
+                          if (newBankError) setNewBankError(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleCreateBank();
+                          }
+                        }}
+                        placeholder="e.g. Bank Al Habib, Meezan Bank..."
+                        className="h-9 min-w-0 flex-1 rounded-lg border border-white/10 bg-slate-900 px-2.5 text-xs text-white placeholder:text-slate-500 focus:border-blue-500 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleCreateBank}
+                        disabled={creatingBank || !newBankName.trim()}
+                        className="h-9 shrink-0 rounded-lg bg-blue-600 px-3 text-xs font-semibold text-white transition hover:bg-blue-500 disabled:opacity-40 cursor-pointer"
+                      >
+                        {creatingBank ? 'Saving...' : 'Add'}
+                      </button>
+                    </div>
+                    {newBankError && (
+                      <p className="text-[11px] text-rose-400">{newBankError}</p>
+                    )}
+                  </div>
+                )}
+
                 {banks.length === 0 ? (
                   <p className="text-xs text-slate-400 py-1">
-                    No bank accounts found. Create one in Wallets first.
+                    No bank accounts found yet. Tap <span className="font-semibold text-blue-300">+ New Bank</span> above to add one.
                   </p>
                 ) : banks.length <= 4 ? (
                   <div className="grid grid-cols-2 gap-2">

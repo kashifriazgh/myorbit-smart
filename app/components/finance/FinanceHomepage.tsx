@@ -28,14 +28,12 @@ import { useAuth } from '@/app/lib/context/userContext';
 import { useCustomTheme } from '@/app/lib/context/themeContext';
 
 export default function FinanceHomepage() {
-  const { user } = useAuth();
+  const { user, isGuest } = useAuth();
   const { theme } = useCustomTheme();
   const muiTheme = useTheme();
   const isMobile = useMediaQuery(muiTheme.breakpoints.down('sm'));
 
   const isDark = theme?.mode === 'dark';
-
-  if (!user) return null;
 
   const cardData = [
     {
@@ -161,7 +159,7 @@ export default function FinanceHomepage() {
       }}
     >
       <Container maxWidth="lg" sx={{ py: { xs: 2, sm: 3 }, px: { xs: 1.5, sm: 2.5 } }}>
-        <TotalCashSnapshotComponent userId={user.uid} />
+        <TotalCashSnapshotComponent userId={user?.uid || ''} isGuest={isGuest} />
 
         <div
           className={`mt-4 rounded-3xl border p-4 sm:p-5 transition-colors ${

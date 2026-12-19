@@ -59,8 +59,9 @@ import PaymentIcon from '@mui/icons-material/Payment';
 import LockIcon from '@mui/icons-material/LockOutlined';
 import LoginIcon from '@mui/icons-material/Login';
 import WalletIcon from '@mui/icons-material/AccountBalanceWallet';
+import EditCalendarIcon from '@mui/icons-material/EditCalendar';
 import { useCustomTheme } from '@/app/lib/context/themeContext';
-import LoanDialog from '@/app/components/finance/TotalCashSnapshot/LoanRecord';
+import LoanDialog, { getSuggestedLoanDueDates } from '@/app/components/finance/TotalCashSnapshot/LoanRecord';
 import {
   applyWalletAllocationDelta,
   computeTotalAmount,
@@ -315,7 +316,7 @@ export default function LoanRecordsPage() {
 
   const handleOpenProgressDialog = async (loan: LoanRecord) => {
     setSelectedLoan(loan);
-    setUpdateAmount(loan.paidAmount ? loan.paidAmount.toString() : '0');
+    setUpdateAmount(loan.amount ? loan.amount.toString() : '0');
 
     // Determine default source
     let defaultSource = 'in_hand';
@@ -650,6 +651,47 @@ export default function LoanRecordsPage() {
       alert('Error updating progress: ' + (err as Error).message);
     } finally {
       setActionLoading(false);
+    }
+  };
+
+  // Edit Due Date dialog state
+  const [dueDateDialogLoan, setDueDateDialogLoan] = useState<LoanRecord | null>(null);
+  const [editingDueDate, setEditingDueDate] = useState<string>('');
+  const [savingDueDate, setSavingDueDate] = useState(false);
+
+  const openEditDueDateDialog = (loan: LoanRecord) => {
+    setDueDateDialogLoan(loan);
+    if (loan.dueDate) {
+      const d =
+        loan.dueDate instanceof Timestamp
+          ? loan.dueDate.toDate()
+          : new Date(loan.dueDate as unknown as string);
+      if (!isNaN(d.getTime())) {
+        const y = d.getFullYear();
+        const m = String(d.getMonth() + 1).padStart(2, '0');
+        const day = String(d.getDate()).padStart(2, '0');
+        setEditingDueDate(`${y}-${m}-${day}`);
+        return;
+      }
+    }
+    setEditingDueDate('');
+  };
+
+  const handleSaveLoanDueDate = async () => {
+    if (!dueDateDialogLoan?.id || savingDueDate) return;
+    setSavingDueDate(true);
+    try {
+      await updateDoc(doc(db, 'loans', dueDateDialogLoan.id), {
+        dueDate: editingDueDate ? Timestamp.fromDate(new Date(editingDueDate)) : null,
+        updatedAt: new Date(),
+      });
+      setDueDateDialogLoan(null);
+      setEditingDueDate('');
+      fetchLoans();
+    } catch (err) {
+      console.error('Error updating loan due date:', err);
+    } finally {
+      setSavingDueDate(false);
     }
   };
 
@@ -1048,14 +1090,25 @@ export default function LoanRecordsPage() {
                             }}
                           />
                         </Box>
-                        <Typography
-                          variant="caption"
-                          color="text.secondary"
-                          fontWeight="700"
-                        >
-                          {loan.type === 'borrow' ? 'RECEIVED FROM' : 'LENT TO'}{' '}
-                          • DUE: {formatDate(loan.dueDate)}
-                        </Typography>
+                        <Stack direction="row" alignItems="center" spacing={0.5} flexWrap="wrap">
+                          <Typography
+                            variant="caption"
+                            color="text.secondary"
+                            fontWeight="700"
+                          >
+                            {loan.type === 'borrow' ? 'RECEIVED FROM' : 'LENT TO'}{' '}
+                            • DUE: {formatDate(loan.dueDate)}
+                          </Typography>
+                          <Tooltip title="Edit Due Date">
+                            <IconButton
+                              size="small"
+                              onClick={() => openEditDueDateDialog(loan)}
+                              sx={{ p: 0.4, color: 'text.secondary', '&:hover': { color: 'primary.main' } }}
+                            >
+                              <EditCalendarIcon sx={{ fontSize: 15 }} />
+                            </IconButton>
+                          </Tooltip>
+                        </Stack>
                         {loan.note && (
                           <Typography
                             variant="body2"
@@ -1291,10 +1344,11 @@ export default function LoanRecordsPage() {
             </Typography>
             <Box
               sx={{
-                p: 2,
-                bgcolor: isDark ? 'rgba(59, 130, 246, 0.1)' : '#eff6ff',
-                borderRadius: 3,
-                border: '1px solid #3b82f6',
+                px: 1.75,
+                py: 1.25,
+                bgcolor: isDark ? 'rgba(59, 130, 246, 0.08)' : '#eff6ff',
+                borderRadius: 2.5,
+                border: '1px solid rgba(59, 130, 246, 0.4)',
               }}
             >
               <Typography
@@ -1302,11 +1356,11 @@ export default function LoanRecordsPage() {
                 color="primary"
                 fontWeight="800"
                 display="block"
-                mb={0.5}
+                sx={{ fontSize: '0.65rem', letterSpacing: 0.6 }}
               >
                 ORIGINAL LOAN AMOUNT
               </Typography>
-              <Typography variant="h5" fontWeight="900" color="primary">
+              <Typography variant="body1" fontWeight="900" color="primary" sx={{ mt: 0.25 }}>
                 ₨{selectedLoan?.amount.toLocaleString()}
               </Typography>
               {(selectedLoan?.fromSourceName || selectedLoan?.fromEnvelopeName) && (
@@ -1315,7 +1369,7 @@ export default function LoanRecordsPage() {
                   color="text.secondary"
                   fontWeight="600"
                   display="block"
-                  mt={0.75}
+                  mt={0.5}
                 >
                   Origin: {selectedLoan.fromSourceName || 'Wallet'}
                   {selectedLoan.fromEnvelopeName ? ` · Envelope: ${selectedLoan.fromEnvelopeName}` : ''}
@@ -1338,15 +1392,22 @@ export default function LoanRecordsPage() {
               type="number"
               value={updateAmount}
               onChange={(e) => setUpdateAmount(e.target.value)}
-              placeholder="0.00"
+              placeholder={selectedLoan ? String(selectedLoan.amount) : '0'}
               InputProps={{
                 startAdornment: (
-                  <Typography sx={{ mr: 1, fontWeight: 900 }}>₨</Typography>
+                  <Typography sx={{ mr: 1, fontWeight: 900, fontSize: '1.5rem', color: 'primary.main' }}>
+                    ₨
+                  </Typography>
                 ),
+                sx: {
+                  fontSize: '1.75rem',
+                  fontWeight: 900,
+                  borderRadius: 3,
+                  py: 0.5,
+                },
               }}
               disabled={actionLoading}
               autoFocus
-              sx={{ '& .MuiOutlinedInput-root': { borderRadius: 3 } }}
             />
 
             {/* Source Selection */}
@@ -1442,6 +1503,82 @@ export default function LoanRecordsPage() {
           >
             {actionLoading ? 'Updating...' : 'Update Progress'}
           </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* Edit Loan Due Date Dialog */}
+      <Dialog
+        open={Boolean(dueDateDialogLoan)}
+        onClose={() => !savingDueDate && setDueDateDialogLoan(null)}
+        fullWidth
+        maxWidth="xs"
+        PaperProps={{ sx: { borderRadius: 5 } }}
+      >
+        <DialogTitle sx={{ fontWeight: '900', pt: 3 }}>
+          Edit Loan Due Date
+        </DialogTitle>
+        <DialogContent>
+          <Box sx={{ pt: 1, display: 'flex', flexDirection: 'column', gap: 2 }}>
+            <Typography variant="body2" color="text.secondary" fontWeight="600">
+              {dueDateDialogLoan?.counterparty} · ₨{dueDateDialogLoan?.amount.toLocaleString()}
+            </Typography>
+
+            <Box>
+              <Typography variant="caption" fontWeight="800" color="text.secondary" display="block" mb={1}>
+                SUGGESTED DATES
+              </Typography>
+              <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap>
+                {getSuggestedLoanDueDates().map((s) => (
+                  <Chip
+                    key={s.label}
+                    size="small"
+                    label={s.label}
+                    variant={editingDueDate === s.iso ? 'filled' : 'outlined'}
+                    color={editingDueDate === s.iso ? 'primary' : 'default'}
+                    onClick={() => setEditingDueDate(s.iso)}
+                    sx={{ fontSize: '0.75rem', fontWeight: 700, cursor: 'pointer' }}
+                  />
+                ))}
+              </Stack>
+            </Box>
+
+            <TextField
+              fullWidth
+              size="small"
+              type="date"
+              label="Due Date"
+              InputLabelProps={{ shrink: true }}
+              value={editingDueDate}
+              onChange={(e) => setEditingDueDate(e.target.value)}
+            />
+          </Box>
+        </DialogContent>
+        <DialogActions sx={{ p: 3, justifyContent: 'space-between' }}>
+          <Button
+            color="inherit"
+            disabled={savingDueDate || !editingDueDate}
+            onClick={() => setEditingDueDate('')}
+            sx={{ fontWeight: 700 }}
+          >
+            Clear Date
+          </Button>
+          <Stack direction="row" spacing={1}>
+            <Button
+              onClick={() => setDueDateDialogLoan(null)}
+              disabled={savingDueDate}
+              sx={{ fontWeight: 800 }}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="contained"
+              onClick={handleSaveLoanDueDate}
+              disabled={savingDueDate}
+              sx={{ borderRadius: 2.5, fontWeight: 900, px: 3 }}
+            >
+              {savingDueDate ? 'Saving…' : 'Save Date'}
+            </Button>
+          </Stack>
         </DialogActions>
       </Dialog>
 

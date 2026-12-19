@@ -65,7 +65,13 @@ import PurchaseCapacityCard from './TotalCashSnapshot/PurchaseCapacityCard';
 import QuickExpense, { type QuickExpensePayload } from './TotalCashSnapshot/QuickExpense';
 import { BudgetStartDayModal } from './BudgetStartDayPicker';
 import { useBudgetStartDay } from '@/app/lib/finance/useBudgetStartDay';
-import { getBudgetCycle, isDateInBudgetCycle } from '@/app/lib/finance/budgetCycle';
+import { doesExpenseMatchBudgetCycle, getBudgetCycle, isDateInBudgetCycle, resolveExpensePaidInCycle } from '@/app/lib/finance/budgetCycle';
+import {
+  DEMO_ANALYTICS_EXPENSES,
+  getDemoLoans,
+  getDemoOverviewData,
+  getDemoWallets,
+} from '@/app/lib/finance/demoData';
 
 export const getSourceKey = (
   source: TransactionSource,
@@ -692,9 +698,11 @@ export interface WalletItem {
 
 export default function TotalCashSnapshotComponent({
   userId,
+  isGuest = false,
   onProfile = () => {},
 }: {
   userId: string;
+  isGuest?: boolean;
   onProfile?: () => void;
 }) {
   const { theme } = useCustomTheme();
@@ -923,10 +931,8 @@ export default function TotalCashSnapshotComponent({
             p.expenseType === 'event_based' ||
             p.recurrence === 'one_time';
 
-          // Match exact same month-inclusion rules as Expenses page
-          if (!isGlobalWishList && isOneTime && p.dueDate) {
-            if (!isDateInBudgetCycle(p.dueDate, cycleStart, cycleEnd)) return;
-          }
+          // Match exact same budget-cycle inclusion rules as Expenses page
+          if (!doesExpenseMatchBudgetCycle(p, cycleKey, cycleStart, cycleEnd, true)) return;
 
           const baseAmt = p.expectedAmount || 0;
           const effectiveFreq =
@@ -948,12 +954,14 @@ export default function TotalCashSnapshotComponent({
           }
 
           if (monthAmt > 0) {
-            const cycleEntry = p.cyclePayments?.[cycleKey];
-            const status = cycleEntry ? cycleEntry.paymentStatus : p.paymentStatus;
-            const rawPaid = cycleEntry
-              ? Number(cycleEntry.actualPaidAmount) || 0
-              : Number(p.actualPaidAmount) || 0;
-            const paid = status === 'paid' ? monthAmt : Math.min(monthAmt, rawPaid);
+            const paid = resolveExpensePaidInCycle(
+              p,
+              monthAmt,
+              cycleKey,
+              cycleStart,
+              cycleEnd,
+              true
+            );
 
             analyticsList.push({
               id: d.id,
@@ -961,7 +969,7 @@ export default function TotalCashSnapshotComponent({
               categoryId: mapExpenseCategoryToId(p.category),
               amount: Math.round(monthAmt),
               paidAmount: Math.round(paid),
-              paid: status === 'paid',
+              paid: paid >= monthAmt && monthAmt > 0,
             });
           }
         });
@@ -987,13 +995,20 @@ export default function TotalCashSnapshotComponent({
           }
 
           if (monthAmt > 0) {
+            const expPaidDate =
+              (e as { paidDate?: string; paidAt?: string }).paidDate ||
+              (e as { paidDate?: string; paidAt?: string }).paidAt ||
+              e.dueDate;
+            const isPaidInCycle = Boolean(
+              e.isPaid && (expPaidDate ? isDateInBudgetCycle(expPaidDate, cycleStart, cycleEnd) : true)
+            );
             analyticsList.push({
               id: `exp_${d.id}`,
               title: e.title,
               categoryId: mapExpenseCategoryToId(e.category),
               amount: Math.round(monthAmt),
-              paidAmount: e.isPaid ? Math.round(monthAmt) : 0,
-              paid: Boolean(e.isPaid),
+              paidAmount: isPaidInCycle ? Math.round(monthAmt) : 0,
+              paid: isPaidInCycle,
             });
           }
         });
@@ -1205,25 +1220,91 @@ export default function TotalCashSnapshotComponent({
     [snapshot]
   );
 
-  // Quick summary loans/debts data
+  // Quick summary loans/debts data + loans due in the active budget cycle
   const loanMetrics = useMemo(() => {
     let toPay = 0;
     let toReceive = 0;
+    let dueThisMonth = 0;
     loans.forEach((l) => {
       if (!l.isSettled) {
-        const rem = (l.amount || 0) - (l.paidAmount || 0);
-        if (l.type === 'borrow') toPay += rem;
-        else if (l.type === 'lend') toReceive += rem;
+        const rem = Math.max(0, (l.amount || 0) - (l.paidAmount || 0));
+        if (l.type === 'borrow') {
+          toPay += rem;
+          if (
+            l.dueDate &&
+            isDateInBudgetCycle(l.dueDate, activeBudgetCycle.startDate, activeBudgetCycle.endDate)
+          ) {
+            dueThisMonth += rem;
+          }
+        } else if (l.type === 'lend') toReceive += rem;
       }
     });
     liabilities.forEach((l) => {
       if (l.status !== 'settled') {
-        if (l.type === 'borrowed') toPay += l.amount;
-        else if (l.type === 'lend') toReceive += l.amount;
+        if (l.type === 'borrowed') {
+          toPay += l.amount;
+          if (
+            l.dueDate &&
+            isDateInBudgetCycle(l.dueDate, activeBudgetCycle.startDate, activeBudgetCycle.endDate)
+          ) {
+            dueThisMonth += l.amount;
+          }
+        } else if (l.type === 'lend') toReceive += l.amount;
       }
     });
-    return { toPay, toReceive };
-  }, [loans, liabilities]);
+    return { toPay, toReceive, dueThisMonth };
+  }, [loans, liabilities, activeBudgetCycle]);
+
+  // Days left in the user's active budget cycle (respects selected month start day)
+  const daysLeftInCycle = useMemo(() => {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const end = new Date(activeBudgetCycle.endDate);
+    end.setHours(0, 0, 0, 0);
+    return Math.max(1, Math.round((end.getTime() - today.getTime()) / 86400000) + 1);
+  }, [activeBudgetCycle]);
+
+  // Smart demo fallback: show dummy data when signed out OR when a guest has not created real data yet
+  const useDemoWallets = !userId || (isGuest && !loading && (overviewData?.total ?? 0) < 1);
+  const useDemoExpenses = !userId || (isGuest && !loadingExpenses && analyticsExpenses.length === 0);
+  const useDemoLoans =
+    !userId || (isGuest && !loading && loans.length === 0 && liabilities.length === 0);
+
+  const demoWalletsList: WalletItem[] = useMemo(() => getDemoWallets(), []);
+  const demoLoans: LoanRecord[] = useMemo(() => getDemoLoans(), []);
+
+  const displayOverviewData = useMemo(
+    () => (useDemoWallets ? getDemoOverviewData() : overviewData),
+    [useDemoWallets, overviewData]
+  );
+
+  const previewWallets = useMemo(() => {
+    if (useDemoWallets) {
+      return [
+        { id: 'demo_bank_al_habib', name: 'Bank Al Habib', amount: 213250, icon: 'bank' as const },
+        { id: 'demo_family_fund', name: 'Family Fund', amount: 62000, icon: 'wallet' as const },
+      ];
+    }
+    return walletsList
+      .filter((w) => Number(w.amount) >= 1)
+      .sort((a, b) => Number(b.amount) - Number(a.amount))
+      .map((w) => ({
+        id: w.id,
+        name: w.name,
+        amount: w.amount,
+        icon: (w.walletType === 'bank' ? 'bank' : 'wallet') as 'wallet' | 'bank',
+      }));
+  }, [useDemoWallets, walletsList]);
+
+  const displayExpenses: ExpenseAnalyticsItem[] = useMemo(
+    () => (useDemoExpenses ? DEMO_ANALYTICS_EXPENSES : analyticsExpenses),
+    [useDemoExpenses, analyticsExpenses]
+  );
+
+  const displayLoanMetrics = useMemo(() => {
+    if (!useDemoLoans) return loanMetrics;
+    return { toPay: 38000, toReceive: 52000, dueThisMonth: 15000 };
+  }, [useDemoLoans, loanMetrics]);
 
   // Build spendable wallet + envelope options (only sources with actual spendable > 0)
   const spendableWalletsForQuickAdd = useMemo(() => {
@@ -2018,7 +2099,7 @@ export default function TotalCashSnapshotComponent({
     }
   };
 
-  if (loading || !snapshot) {
+  if (userId && (loading || !snapshot)) {
     return (
       <div
         className={`flex flex-col items-center justify-center py-20 ${
@@ -2098,8 +2179,8 @@ export default function TotalCashSnapshotComponent({
         </header>
 
         <main className="flex-1 flex flex-col gap-3.5">
-          {/* ── Quick Paid Expense Bar (hidden when total across all wallets is 0) ── */}
-          {overviewData.total > 0 && (
+          {/* ── Quick Paid Expense Bar (retained at top when any balance/sample balance exists) ── */}
+          {displayOverviewData && displayOverviewData.total > 0 && (
             <QuickExpense
               onAdd={handleQuickAddExpense}
               spendableWallets={spendableWalletsForQuickAdd}
@@ -2116,10 +2197,18 @@ export default function TotalCashSnapshotComponent({
               className="h-full"
             >
               <FinancialOverview
-                data={overviewData}
-                illustrative={false}
+                data={displayOverviewData}
+                wallets={previewWallets}
+                loanDueThisMonth={displayLoanMetrics.dueThisMonth}
+                daysLeft={daysLeftInCycle}
+                illustrative={useDemoWallets}
                 balancesVisible={balancesVisible}
                 onToggleBalancesVisible={() => setBalancesVisible((v) => !v)}
+                onSelectWallet={(walletId) => {
+                  const sourceList = useDemoWallets ? demoWalletsList : walletsList;
+                  const found = sourceList.find((w) => w.id === walletId);
+                  if (found) setActiveWalletModal(found);
+                }}
                 isDark={isDark}
               />
             </motion.div>
@@ -2131,12 +2220,12 @@ export default function TotalCashSnapshotComponent({
               className="flex flex-col gap-3.5"
             >
               <ExpenseAnalytics
-                expenses={analyticsExpenses}
+                expenses={displayExpenses}
                 income={monthlyIncomeTotal}
                 heroCount={3}
                 topCount={5}
                 balancesVisible={balancesVisible}
-                loading={loadingExpenses}
+                loading={!useDemoExpenses && loadingExpenses}
                 isDark={isDark}
               />
 
@@ -2144,7 +2233,7 @@ export default function TotalCashSnapshotComponent({
             </motion.div>
           </div>
 
-          {/* ── Row 2: Income & Loans (Left) + Upcoming Expenses & Quick Actions (Right) ── */}
+          {/* ── Row 2: Loans (Left) + Budget Card (Right) ── */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5 items-start">
             <motion.div
               initial={{ opacity: 0, y: 10 }}
@@ -2154,8 +2243,8 @@ export default function TotalCashSnapshotComponent({
               <MonthlyMoneyOverview
                 data={{
                   income: monthlyIncomeTotal,
-                  liabilities: loanMetrics.toPay,
-                  receivables: loanMetrics.toReceive,
+                  liabilities: displayLoanMetrics.toPay,
+                  receivables: displayLoanMetrics.toReceive,
                 }}
                 balancesVisible={balancesVisible}
                 onPayBackClick={() => setLoanDetailModal('pay')}
@@ -2579,7 +2668,7 @@ export default function TotalCashSnapshotComponent({
           note?: string;
         }[] = [];
 
-        loans.forEach((l) => {
+        (useDemoLoans ? demoLoans : loans).forEach((l) => {
           if (l.isSettled) return;
           if ((isPay && l.type === 'borrow') || (!isPay && l.type === 'lend')) {
             const total = Number(l.amount) || 0;

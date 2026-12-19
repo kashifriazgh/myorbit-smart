@@ -6,17 +6,13 @@ import {
   ArrowLeft,
   Plus,
   Search,
-  Trash2,
-  Pencil,
   CalendarDays,
   X,
   AlertTriangle,
   RefreshCw,
   LayoutGrid,
-  Check,
   Lock,
   Sparkles,
-  ChevronDown,
   Settings2,
 } from 'lucide-react';
 import {
@@ -29,9 +25,19 @@ import {
 import { useAuth } from '@/app/lib/context/userContext';
 import { useCustomTheme } from '@/app/lib/context/themeContext';
 import { ExpenseCategoryIconBadge } from '@/app/components/finance/ExpenseCategoryIcon';
+import {
+  ExpenseReceiptDialog,
+  type ExpenseReceiptPatch,
+} from '@/app/components/finance/ExpenseReceiptDialog';
+import {
+  ExpenseCreateDialog,
+  toMonthlyDueDateEntry,
+  type ExpenseCreatePayload,
+} from '@/app/components/finance/ExpenseCreateDialog';
 import { BudgetStartDayPickerBody } from '@/app/components/finance/BudgetStartDayPicker';
 import { useBudgetStartDay } from '@/app/lib/finance/useBudgetStartDay';
-import { getBudgetCycle, isDateInBudgetCycle } from '@/app/lib/finance/budgetCycle';
+import { doesExpenseMatchBudgetCycle, getBudgetCycle, isDateInBudgetCycle, resolveExpensePaidInCycle, sumPaymentsInCycle } from '@/app/lib/finance/budgetCycle';
+import { getDemoPlannedExpenses } from '@/app/lib/finance/demoData';
 import { db } from '@/app/lib/firebase';
 import {
   collection,
@@ -61,16 +67,6 @@ import {
 type ExpenseTypeOption = 'recurring' | 'one_time' | 'event_based' | 'wish_list';
 type ExpensePriorityOption = 'essential' | 'important' | 'wish_list' | 'lifestyle';
 type ExpenseFrequencyOption = 'one_time' | 'daily' | 'weekly' | 'monthly' | 'custom';
-
-const WEEKDAY_OPTIONS: { value: number; label: string; short: string }[] = [
-  { value: 0, label: 'Sunday', short: 'Sun' },
-  { value: 1, label: 'Monday', short: 'Mon' },
-  { value: 2, label: 'Tuesday', short: 'Tue' },
-  { value: 3, label: 'Wednesday', short: 'Wed' },
-  { value: 4, label: 'Thursday', short: 'Thu' },
-  { value: 5, label: 'Friday', short: 'Fri' },
-  { value: 6, label: 'Saturday', short: 'Sat' },
-];
 
 const toLocalIsoDate = (d: Date): string => {
   const y = d.getFullYear();
@@ -139,77 +135,6 @@ function calculateWeeklyDatesInMonth(
   return dates;
 }
 
-const MONTH_NAMES = [
-  'January',
-  'February',
-  'March',
-  'April',
-  'May',
-  'June',
-  'July',
-  'August',
-  'September',
-  'October',
-  'November',
-  'December',
-];
-
-const EXPENSE_TYPE_OPTIONS: { value: ExpenseTypeOption; label: string }[] = [
-  { value: 'recurring', label: 'Recurring' },
-  { value: 'one_time', label: 'One-Time' },
-  { value: 'wish_list', label: 'Wish List' },
-];
-
-const PRIORITY_OPTIONS: {
-  value: ExpensePriorityOption;
-  label: string;
-  hint: string;
-  darkBadge: string;
-  lightBadge: string;
-  dot: string;
-}[] = [
-  {
-    value: 'essential',
-    label: 'Essential',
-    hint: 'Must pay',
-    darkBadge: 'bg-red-500/15 text-red-400',
-    lightBadge: 'bg-red-100 text-red-700',
-    dot: 'bg-red-500',
-  },
-  {
-    value: 'important',
-    label: 'Important',
-    hint: 'High priority',
-    darkBadge: 'bg-amber-500/15 text-amber-400',
-    lightBadge: 'bg-amber-100 text-amber-700',
-    dot: 'bg-amber-500',
-  },
-  {
-    value: 'wish_list',
-    label: 'Wish List',
-    hint: 'When affordable',
-    darkBadge: 'bg-blue-500/15 text-blue-400',
-    lightBadge: 'bg-blue-100 text-blue-700',
-    dot: 'bg-blue-500',
-  },
-  {
-    value: 'lifestyle',
-    label: 'Lifestyle',
-    hint: 'Can be reduced',
-    darkBadge: 'bg-purple-500/15 text-purple-300',
-    lightBadge: 'bg-purple-100 text-purple-700',
-    dot: 'bg-purple-500',
-  },
-];
-
-const FREQUENCY_OPTIONS: { value: ExpenseFrequencyOption; label: string }[] = [
-  { value: 'one_time', label: 'One-time' },
-  { value: 'daily', label: 'Daily' },
-  { value: 'weekly', label: 'Weekly' },
-  { value: 'monthly', label: 'Monthly' },
-  { value: 'custom', label: 'Custom' },
-];
-
 const CATEGORY_META = EXPENSE_CATEGORY_META;
 
 const FETCH_TIMEOUT_MS = 12000;
@@ -242,7 +167,7 @@ const formatDueDate = (dueDate: string | Date | Timestamp | undefined): string =
 };
 
 export default function ExpensesPage() {
-  const { user, loading: authLoading } = useAuth();
+  const { user, isGuest, loading: authLoading } = useAuth();
   const { theme } = useCustomTheme();
   const isDark = theme?.mode === 'dark';
 
@@ -322,10 +247,14 @@ export default function ExpensesPage() {
   // Filters
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'paid'>('all');
+  const [priorityFilter, setPriorityFilter] = useState<'all' | 'essential' | 'important' | 'optional'>('all');
+  const [showPaidGroup, setShowPaidGroup] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
 
   // Detail Dialog
   const [detailItem, setDetailItem] = useState<PlannedExpense | null>(null);
+  const [_detailEditingDue, setDetailEditingDue] = useState(false);
+  const [_detailDueInput, setDetailDueInput] = useState('');
 
   // Add / Edit Expense Dialog (1. Title, 2. Amount, 3. Type, 4. Frequency, 5. Date, 6. Recurrence, Notes)
   const [openAddModal, setOpenAddModal] = useState(false);
@@ -333,9 +262,10 @@ export default function ExpensesPage() {
   const [title, setTitle] = useState('');
   const [amount, setAmount] = useState('');
   const [dueDate, setDueDate] = useState('');
+  const [nextMonthDueDate, setNextMonthDueDate] = useState('');
   const [omitDate, setOmitDate] = useState(false);
   const [dueDates, setDueDates] = useState<string[]>([]);
-  const [customDateDraft, setCustomDateDraft] = useState('');
+  const [_customDateDraft, setCustomDateDraft] = useState('');
   const [weeklyDay, setWeeklyDay] = useState<number>(new Date().getDay());
   const [recurrenceInterval, setRecurrenceInterval] = useState<number>(1);
   const [recurrenceEndDate, setRecurrenceEndDate] = useState<string>('');
@@ -347,16 +277,16 @@ export default function ExpensesPage() {
   const [priority, setPriority] = useState<ExpensePriorityOption>('essential');
   const [frequency, setFrequency] = useState<ExpenseFrequencyOption>('monthly');
   const [notes, setNotes] = useState('');
-  const [showFrequencySection, setShowFrequencySection] = useState(false);
-  const [showRecurrenceSection, setShowRecurrenceSection] = useState(false);
-  const [showNotesSection, setShowNotesSection] = useState(false);
-  const [formError, setFormError] = useState<string | null>(null);
+  const [_showFrequencySection, setShowFrequencySection] = useState(false);
+  const [_showRecurrenceSection, setShowRecurrenceSection] = useState(false);
+  const [_showNotesSection, setShowNotesSection] = useState(false);
+  const [_formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   const isWishList = expenseType === 'wish_list' || priority === 'wish_list';
 
   // Auto-calculate weekly dates in the active month when Weekly frequency/day/interval/endDate changes
-  const recomputeWeeklyDates = useCallback(
+  const _recomputeWeeklyDates = useCallback(
     (dayOfWeek: number, startIso: string, intervalVal: number, endIso: string) => {
       const generated = calculateWeeklyDatesInMonth(
         dayOfWeek,
@@ -385,14 +315,15 @@ export default function ExpensesPage() {
     envelopeName: string;
   } | null>(null);
   const [payAmount, setPayAmount] = useState<string>('');
+  const [payMode, setPayMode] = useState<'full' | 'partial'>('full');
   const [paying, setPaying] = useState(false);
 
   // Detail Dialog inline milestone payment & delete confirm state
-  const [detailAddingPay, setDetailAddingPay] = useState(false);
-  const [detailPayInput, setDetailPayInput] = useState('');
-  const [detailSelectedMilestone, setDetailSelectedMilestone] = useState<number | null>(null);
-  const [detailConfirmDel, setDetailConfirmDel] = useState(false);
-  const [detailPayError, setDetailPayError] = useState('');
+  const [_detailAddingPay, setDetailAddingPay] = useState(false);
+  const [_detailPayInput, setDetailPayInput] = useState('');
+  const [_detailSelectedMilestone, setDetailSelectedMilestone] = useState<number | null>(null);
+  const [_detailConfirmDel, setDetailConfirmDel] = useState(false);
+  const [_detailPayError, setDetailPayError] = useState('');
   const [detailSavingPay, setDetailSavingPay] = useState(false);
 
   useEffect(() => {
@@ -401,6 +332,8 @@ export default function ExpensesPage() {
     setDetailSelectedMilestone(null);
     setDetailConfirmDel(false);
     setDetailPayError('');
+    setDetailEditingDue(false);
+    setDetailDueInput('');
   }, [detailItem?.id]);
 
   const fetchAllData = useCallback(async () => {
@@ -504,26 +437,45 @@ export default function ExpensesPage() {
     if (!hasCustomEnv) return [];
 
     const walletBal = getWalletBalanceByKey(payWalletKey);
-    const allocatedSum = allocs.reduce((s, a) => s + (Number(a.amount) || 0), 0);
-    const unallocatedDiff = Math.max(0, walletBal - allocatedSum);
+    const customSum = allocs.reduce(
+      (s, a, idx) =>
+        a.id.startsWith('default_') || idx === 0 ? s : s + (Number(a.amount) || 0),
+      0
+    );
+    const defaultBalance = Math.max(0, walletBal - customSum);
     const targetTitle = (payingItem?.title || '').trim().toLowerCase();
 
     return allocs.map((a, idx) => {
       const isDefault = a.id.startsWith('default_') || idx === 0;
       const baseAmt = Number(a.amount) || 0;
-      const effectiveAmt = isDefault ? baseAmt + unallocatedDiff : baseAmt;
+      const effectiveAmt = isDefault ? defaultBalance : baseAmt;
+      const ownerLower = (a.owner || '').trim().toLowerCase();
       const isReserved =
+        a.fundState === 'reserved' ||
+        a.fundState === 'savings' ||
+        a.fundState === 'amanat' ||
         a.availabilityStatus === 'reserved' ||
-        (a.owner || '').toLowerCase() === 'reserved' ||
+        a.availabilityStatus === 'savings' ||
+        a.availabilityStatus === 'external' ||
+        ownerLower === 'reserved' ||
+        ownerLower === 'savings' ||
         (a.reservedAmount !== undefined && a.reservedAmount >= baseAmt && baseAmt > 0);
+      const isSpendable =
+        !Boolean(a.isLocked) &&
+        !isReserved &&
+        (a.fundState === 'spendable' ||
+          ownerLower === 'you' ||
+          ownerLower === 'self' ||
+          ownerLower === '');
       const envName = a.purpose || (isDefault ? 'Main Envelope' : `Envelope ${idx + 1}`);
       const isMatchedExpense =
         Boolean(targetTitle) && !isDefault && envName.trim().toLowerCase() === targetTitle;
       return {
         id: a.id,
         name: envName,
-        owner: isReserved ? 'Reserved' : a.owner || 'You',
+        owner: isReserved ? (a.fundState === 'savings' ? 'Savings' : a.fundState === 'amanat' ? a.owner || 'Amanat' : 'Reserved') : a.owner || 'You',
         isReserved,
+        isSpendable,
         isLocked: Boolean(a.isLocked),
         amount: effectiveAmt,
         isMatchedExpense,
@@ -587,12 +539,62 @@ export default function ExpensesPage() {
     [snapshot, walletOptions]
   );
 
-  // Open Pay modal for an expense, auto-selecting matching wallet & envelope if imported
-  const _openPayModalForExpense = useCallback(
-    (target: PlannedExpense) => {
-      const remaining = Math.max(1, target.expectedAmount - (target.actualPaidAmount || 0));
+  const getWalletSpendableBalance = useCallback(
+    (walletKey: string): number => {
+      const gross = getWalletBalanceByKey(walletKey);
+      if (gross <= 0) return 0;
+      const o = snapshot?.sourceOwnership?.[walletKey];
+      if (!o) return walletKey.startsWith('custom:') ? 0 : gross;
+      if (o.isLocked) return 0;
+
+      const allocs = o.allocations;
+      if (allocs && allocs.length > 0) {
+        const defaultIdx = allocs.findIndex((a, idx) => a.id.startsWith('default_') || idx === 0);
+        const customSum = allocs.reduce(
+          (s, a, idx) => (idx === defaultIdx ? s : s + (Number(a.amount) || 0)),
+          0
+        );
+        const defaultBal = Math.max(0, gross - customSum);
+        return allocs.reduce((sum, a, idx) => {
+          if (a.isLocked) return sum;
+          const ownerLower = (a.owner || '').trim().toLowerCase();
+          const isNonSpendable =
+            a.fundState === 'reserved' ||
+            a.fundState === 'savings' ||
+            a.fundState === 'amanat' ||
+            a.availabilityStatus === 'reserved' ||
+            a.availabilityStatus === 'savings' ||
+            a.availabilityStatus === 'external' ||
+            ownerLower === 'reserved' ||
+            ownerLower === 'savings';
+          if (isNonSpendable) return sum;
+          if (a.fundState === 'spendable' || ownerLower === 'you' || ownerLower === 'self' || ownerLower === '') {
+            const amt = idx === defaultIdx ? defaultBal : Number(a.amount) || 0;
+            return sum + Math.max(0, amt - (Number(a.reservedAmount) || 0));
+          }
+          return sum;
+        }, 0);
+      }
+
+      if (typeof o.hasOwnThisMoney === 'boolean' && !o.hasOwnThisMoney) return 0;
+      if (o.fundState === 'reserved' || o.fundState === 'savings' || o.fundState === 'amanat') return 0;
+      return Math.max(0, gross - (Number(o.reservedAmount) || 0));
+    },
+    [getWalletBalanceByKey, snapshot]
+  );
+
+  // Open Pay modal for an expense, auto-selecting matching wallet & envelope if imported,
+  // otherwise preferring spendable funds with Cash in Hand (`in_hand`) as top priority
+  const openPayModalForExpense = useCallback(
+    (target: PlannedExpense, customAmount?: number) => {
+      const cycleState = getCyclePaymentState(target, activeCycleKey, activeMonth.offset === 0);
+      const remaining = Math.max(1, target.expectedAmount - cycleState.actualPaidAmount);
+      const isPartialCustom = typeof customAmount === 'number' && customAmount > 0 && customAmount < remaining;
+      const initialAmt = isPartialCustom ? Math.round(customAmount) : remaining;
+
       setPayingItem(target);
-      setPayAmount(String(remaining));
+      setPayMode(isPartialCustom ? 'partial' : 'full');
+      setPayAmount(String(initialAmt));
 
       const matched = findMatchingEnvelopeForExpense(target.title);
       if (matched) {
@@ -606,16 +608,30 @@ export default function ExpensesPage() {
         });
       } else {
         setAutoMatchedEnvelopeInfo(null);
+        const inHandOption = walletOptions.find((w) => w.key === 'in_hand');
+        const inHandSpendable = inHandOption ? getWalletSpendableBalance('in_hand') : 0;
+
         const preferredWallet =
-          walletOptions.find((w) => w.balance >= remaining) ||
-          walletOptions.find((w) => w.balance > 0) ||
+          (inHandOption && inHandSpendable >= initialAmt ? inHandOption : null) ||
+          walletOptions.find((w) => getWalletSpendableBalance(w.key) >= initialAmt) ||
+          (inHandOption && inHandSpendable > 0 ? inHandOption : null) ||
+          walletOptions.find((w) => getWalletSpendableBalance(w.key) > 0) ||
+          walletOptions.find((w) => w.balance >= initialAmt) ||
           walletOptions[0];
-        const nextWalletKey = preferredWallet?.key || 'in_hand';
-        setPayWalletKey(nextWalletKey);
+
+        setPayWalletKey(preferredWallet?.key || 'in_hand');
         setPayEnvelopeId('');
       }
     },
-    [findMatchingEnvelopeForExpense, walletOptions]
+    [
+      findMatchingEnvelopeForExpense,
+      walletOptions,
+      getWalletBalanceByKey,
+      getWalletSpendableBalance,
+      getCyclePaymentState,
+      activeCycleKey,
+      activeMonth.offset,
+    ]
   );
 
   // Keep payEnvelopeId synced whenever the selected wallet changes in the Pay modal
@@ -627,41 +643,36 @@ export default function ExpensesPage() {
     }
     const stillValid = payWalletEnvelopes.some((e) => e.id === payEnvelopeId);
     if (!stillValid) {
+      const targetAmt = Number(payAmount) || 0;
       const matched = payWalletEnvelopes.find((e) => e.isMatchedExpense && !e.isLocked);
       const preferred =
         matched ||
+        payWalletEnvelopes.find((e) => e.isSpendable && e.amount >= targetAmt) ||
+        payWalletEnvelopes.find((e) => e.isSpendable && e.amount > 0) ||
         payWalletEnvelopes.find((e) => !e.isLocked && !e.isReserved && e.amount > 0) ||
         payWalletEnvelopes.find((e) => !e.isLocked && e.amount > 0) ||
         payWalletEnvelopes[0];
       setPayEnvelopeId(preferred?.id || '');
     }
-  }, [payingItem, payWalletEnvelopes, payEnvelopeId]);
+  }, [payingItem, payWalletEnvelopes, payEnvelopeId, payAmount]);
 
   // Helper: determine whether a plannedExpense belongs to the selected budget cycle
   const itemMatchesMonth = useCallback(
     (p: PlannedExpense, cycleStart: Date, cycleEnd: Date, isCurrentMonth: boolean): boolean => {
-      const isGlobalWishList =
-        p.expenseType === 'wish_list' || p.priority === 'wish_list' || p.isGlobal;
-      if (isGlobalWishList) return true;
-
-      const isOneTime =
-        p.expenseType === 'one_time' ||
-        p.expenseType === 'event_based' ||
-        p.recurrence === 'one_time';
-
-      if (!isOneTime) {
-        // Recurring expenses apply to every month
-        return true;
-      }
-
-      if (p.dueDate) {
-        return isDateInBudgetCycle(p.dueDate, cycleStart, cycleEnd);
-      }
-
-      // One-time without due date shows in current month by default
-      return isCurrentMonth;
+      return doesExpenseMatchBudgetCycle(p, activeCycleKey, cycleStart, cycleEnd, isCurrentMonth);
     },
-    []
+    [activeCycleKey]
+  );
+
+  const useDemoExpenses =
+    (!user || isGuest) &&
+    (!user || !loading) &&
+    plannedList.length === 0 &&
+    expendituresList.length === 0;
+
+  const activePlannedList = useMemo(
+    () => (useDemoExpenses ? getDemoPlannedExpenses(activeCycleKey) : plannedList),
+    [useDemoExpenses, activeCycleKey, plannedList]
   );
 
   // Calculate selected month's totals
@@ -675,7 +686,7 @@ export default function ExpensesPage() {
     const isCurrentMonth = activeMonth.offset === 0;
 
     // From plannedExpenses
-    plannedList.forEach((p) => {
+    activePlannedList.forEach((p) => {
       if (!itemMatchesMonth(p, cycleStart, cycleEnd, isCurrentMonth)) return;
 
       const amt = p.expectedAmount || 0;
@@ -706,9 +717,14 @@ export default function ExpensesPage() {
       }
 
       if (monthAmt > 0) {
-        const cycleState = getCyclePaymentState(p, activeCycleKey, isCurrentMonth);
-        if (cycleState.paymentStatus === 'paid') paidTotal += monthAmt;
-        else paidTotal += Math.min(monthAmt, cycleState.actualPaidAmount);
+        paidTotal += resolveExpensePaidInCycle(
+          p,
+          monthAmt,
+          activeCycleKey,
+          cycleStart,
+          cycleEnd,
+          isCurrentMonth
+        );
       }
     });
 
@@ -727,7 +743,15 @@ export default function ExpensesPage() {
           oneTimeCurrentMonth += amt;
         }
       }
-      if (monthAmt > 0 && isCurrentMonth && e.isPaid) paidTotal += monthAmt;
+      if (monthAmt > 0 && e.isPaid) {
+        const paidDate =
+          (e as { paidDate?: string; paidAt?: string }).paidDate ||
+          (e as { paidDate?: string; paidAt?: string }).paidAt ||
+          e.dueDate;
+        if (paidDate ? isDateInBudgetCycle(paidDate, cycleStart, cycleEnd) : isCurrentMonth) {
+          paidTotal += monthAmt;
+        }
+      }
     });
 
     const totalThisMonth = Math.round(monthlyRecurring + oneTimeCurrentMonth);
@@ -741,11 +765,11 @@ export default function ExpensesPage() {
       paidThisMonth,
       pendingThisMonth,
     };
-  }, [plannedList, expendituresList, activeMonth, activeCycleKey, itemMatchesMonth, getCyclePaymentState]);
+  }, [activePlannedList, expendituresList, activeMonth, activeCycleKey, itemMatchesMonth]);
 
   // Filtered List (scoped to selected month; expenses without a date appear at the end)
   const filteredList = useMemo(() => {
-    const matched = plannedList.filter((item) => {
+    const matched = activePlannedList.filter((item) => {
       if (!itemMatchesMonth(item, activeMonth.startDate, activeMonth.endDate, activeMonth.offset === 0)) {
         return false;
       }
@@ -780,13 +804,110 @@ export default function ExpensesPage() {
       if (!aHas && bHas) return 1;
       return 0;
     });
-  }, [plannedList, selectedCategory, statusFilter, searchQuery, activeMonth, activeCycleKey, itemMatchesMonth, getCyclePaymentState]);
+  }, [activePlannedList, selectedCategory, statusFilter, searchQuery, activeMonth, activeCycleKey, itemMatchesMonth, getCyclePaymentState]);
+
+  const toLocalIso = (d: Date) => {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
+
+  // Resolve the effective due date for a given cycle (uses monthlyDueDates first, then projects recurring day)
+  const resolveCycleDueDate = useCallback(
+    (item: PlannedExpense, cycle: (typeof monthOptions)[number]): string => {
+      const cycleKey = `${cycle.year}-${cycle.month}`;
+      const explicit = Array.isArray(item.monthlyDueDates)
+        ? item.monthlyDueDates.find((m) => m.monthKey === cycleKey)?.date
+        : undefined;
+      if (explicit) return explicit;
+
+      const baseIso =
+        (Array.isArray(item.dueDates) && item.dueDates[0]) || formatDueDate(item.dueDate);
+      if (!baseIso) return '';
+
+      const isOneTime =
+        item.expenseType === 'one_time' ||
+        item.expenseType === 'event_based' ||
+        item.recurrence === 'one_time';
+      if (isOneTime || isDateInBudgetCycle(baseIso, cycle.startDate, cycle.endDate)) {
+        return baseIso;
+      }
+
+      // Project day-of-month from baseIso into target cycle for recurring expenses
+      const parts = baseIso.split('-').map(Number);
+      if (parts.length !== 3 || parts.some(Number.isNaN)) return baseIso;
+      const targetDay = parts[2];
+
+      const startDayOnly = new Date(
+        cycle.startDate.getFullYear(),
+        cycle.startDate.getMonth(),
+        cycle.startDate.getDate()
+      );
+      const endDayOnly = new Date(
+        cycle.endDate.getFullYear(),
+        cycle.endDate.getMonth(),
+        cycle.endDate.getDate()
+      );
+
+      // Try placing targetDay in endDate's calendar month or startDate's calendar month
+      const candEndLast = new Date(endDayOnly.getFullYear(), endDayOnly.getMonth() + 1, 0).getDate();
+      const candEnd = new Date(
+        endDayOnly.getFullYear(),
+        endDayOnly.getMonth(),
+        Math.min(targetDay, candEndLast)
+      );
+      if (candEnd >= startDayOnly && candEnd <= endDayOnly) return toLocalIso(candEnd);
+
+      const candStartLast = new Date(
+        startDayOnly.getFullYear(),
+        startDayOnly.getMonth() + 1,
+        0
+      ).getDate();
+      const candStart = new Date(
+        startDayOnly.getFullYear(),
+        startDayOnly.getMonth(),
+        Math.min(targetDay, candStartLast)
+      );
+      if (candStart >= startDayOnly && candStart <= endDayOnly) return toLocalIso(candStart);
+
+      return toLocalIso(startDayOnly);
+    },
+    []
+  );
+
+  const _handleSaveCycleDueDate = async (
+    target: PlannedExpense,
+    cycleKey: string,
+    newDate: string
+  ) => {
+    if (!target.id || !newDate) return;
+    const existing = Array.isArray(target.monthlyDueDates) ? target.monthlyDueDates : [];
+    const nextMonthlyDates = [
+      ...existing.filter((m) => m.monthKey !== cycleKey),
+      toMonthlyDueDateEntry(cycleKey, newDate),
+    ];
+    const firestoreUpdate: Record<string, unknown> = { monthlyDueDates: nextMonthlyDates };
+    if (activeMonth.offset === 0) {
+      firestoreUpdate.dueDate = newDate;
+    }
+    await updateDoc(doc(db, 'plannedExpenses', target.id), firestoreUpdate);
+    const updated: PlannedExpense = {
+      ...target,
+      monthlyDueDates: nextMonthlyDates,
+      ...(activeMonth.offset === 0 ? { dueDate: newDate } : {}),
+    };
+    setPlannedList((prev) => prev.map((it) => (it.id === target.id ? updated : it)));
+    setDetailItem(updated);
+    setDetailEditingDue(false);
+  };
 
   const resetForm = () => {
     setEditingItem(null);
     setTitle('');
     setAmount('');
     setDueDate('');
+    setNextMonthDueDate('');
     setOmitDate(false);
     setDueDates([]);
     setCustomDateDraft('');
@@ -803,13 +924,6 @@ export default function ExpensesPage() {
     setShowRecurrenceSection(false);
     setShowNotesSection(false);
     setFormError(null);
-  };
-
-  const toLocalIso = (d: Date) => {
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${y}-${m}-${day}`;
   };
 
   const openCreateModal = () => {
@@ -855,8 +969,14 @@ export default function ExpensesPage() {
         ? rawFreq
         : 'monthly';
     setFrequency(resolvedFreq);
-    const primaryDate = resolvedType === 'wish_list' ? '' : formatDueDate(item.dueDate);
+    const primaryDate =
+      resolvedType === 'wish_list'
+        ? ''
+        : resolveCycleDueDate(item, monthOptions[0]) || formatDueDate(item.dueDate);
+    const nextDate =
+      resolvedType === 'recurring' ? resolveCycleDueDate(item, monthOptions[1]) : '';
     setDueDate(primaryDate);
+    setNextMonthDueDate(nextDate);
     setOmitDate(!primaryDate && resolvedType !== 'wish_list' && resolvedFreq !== 'weekly');
     setDueDates(Array.isArray(item.dueDates) ? item.dueDates : primaryDate ? [primaryDate] : []);
     setWeeklyDay(typeof item.weeklyDay === 'number' ? item.weeklyDay : new Date().getDay());
@@ -868,7 +988,132 @@ export default function ExpensesPage() {
     setOpenAddModal(true);
   };
 
-  const handleSaveExpense = async (e: React.FormEvent) => {
+  const handleQuickCreateSubmit = async (payload: ExpenseCreatePayload) => {
+    if (!user?.uid) return;
+    setSaving(true);
+    try {
+      const mappedType: PlannedExpense['expenseType'] =
+        payload.type === 'Recurring' ? 'recurring' : 'one_time';
+      const mappedFreq: PlannedExpense['recurrence'] =
+        payload.type === 'Recurring' ? 'monthly' : 'one_time';
+      const mappedPriority: PlannedExpense['priority'] =
+        payload.priority === 'Essential'
+          ? 'essential'
+          : payload.priority === 'Important'
+          ? 'important'
+          : 'lifestyle';
+
+      const curCycleKey = `${monthOptions[0].year}-${monthOptions[0].month}`;
+      const nextCycleKey = `${monthOptions[1].year}-${monthOptions[1].month}`;
+      const existingMonthly = Array.isArray(editingItem?.monthlyDueDates)
+        ? editingItem.monthlyDueDates.filter((m) => m.monthKey !== payload.dueDateEntry.monthKey)
+        : [];
+      const builtMonthlyDates = [...existingMonthly, payload.dueDateEntry];
+
+      if (mappedType === 'recurring' && payload.cycleOffset === 0 && monthOptions[1]) {
+        const projectedNext = resolveCycleDueDate(
+          {
+            ...(editingItem || ({} as PlannedExpense)),
+            dueDate: payload.dueOn,
+            dueDates: [payload.dueOn],
+            expenseType: mappedType,
+            recurrence: mappedFreq,
+          },
+          monthOptions[1]
+        );
+        if (projectedNext && !builtMonthlyDates.some((m) => m.monthKey === nextCycleKey)) {
+          builtMonthlyDates.push(toMonthlyDueDateEntry(nextCycleKey, projectedNext));
+        }
+      } else if (mappedType === 'recurring' && payload.cycleOffset === 1 && !builtMonthlyDates.some((m) => m.monthKey === curCycleKey)) {
+        // Keep current cycle untouched if user intentionally added only starting next month
+      }
+
+      if (editingItem?.id) {
+        const updatePayload: Record<string, unknown> = {
+          title: payload.title,
+          expectedAmount: payload.amount,
+          expenseType: mappedType,
+          frequency: mappedFreq,
+          recurrence: mappedFreq,
+          priority: mappedPriority,
+          dueDate: payload.dueOn,
+          dueDates: [payload.dueOn],
+          monthlyDueDates: builtMonthlyDates,
+        };
+        await updateDoc(doc(db, 'plannedExpenses', editingItem.id), updatePayload);
+        setPlannedList((prev) =>
+          prev.map((it) =>
+            it.id === editingItem.id
+              ? {
+                  ...it,
+                  title: payload.title,
+                  expectedAmount: payload.amount,
+                  expenseType: mappedType,
+                  frequency: mappedFreq,
+                  recurrence: mappedFreq,
+                  priority: mappedPriority,
+                  dueDate: payload.dueOn,
+                  dueDates: [payload.dueOn],
+                  monthlyDueDates: builtMonthlyDates,
+                }
+              : it
+          )
+        );
+      } else {
+        const newCat = category || PAKISTANI_EXPENSE_CATEGORIES?.[0] || 'Other expenses';
+        const firestorePayload: Record<string, unknown> = {
+          userId: user.uid,
+          title: payload.title,
+          category: newCat,
+          expectedAmount: payload.amount,
+          actualPaidAmount: 0,
+          dueDate: payload.dueOn,
+          dueDates: [payload.dueOn],
+          monthlyDueDates: builtMonthlyDates,
+          paymentStatus: 'pending',
+          recurrence: mappedFreq,
+          frequency: mappedFreq,
+          expenseType: mappedType,
+          priority: mappedPriority,
+          isGlobal: false,
+          recurrenceInterval: 1,
+          createdAt: serverTimestamp(),
+        };
+        const ref = await addDoc(collection(db, 'plannedExpenses'), firestorePayload);
+        setPlannedList((prev) => [
+          {
+            id: ref.id,
+            userId: user.uid,
+            title: payload.title,
+            category: newCat,
+            expectedAmount: payload.amount,
+            actualPaidAmount: 0,
+            dueDate: payload.dueOn,
+            dueDates: [payload.dueOn],
+            monthlyDueDates: builtMonthlyDates,
+            paymentStatus: 'pending',
+            recurrence: mappedFreq,
+            frequency: mappedFreq,
+            expenseType: mappedType,
+            priority: mappedPriority,
+            isGlobal: false,
+            recurrenceInterval: 1,
+          },
+          ...prev,
+        ]);
+      }
+
+      resetForm();
+      setOpenAddModal(false);
+    } catch (err) {
+      console.error('Failed to save expense:', err);
+      setActionError('Failed to save expense. Please try again.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const _handleSaveExpense = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
 
@@ -918,6 +1163,37 @@ export default function ExpensesPage() {
           ? [resolvedPrimaryDate]
           : [];
 
+      const curCycleKey = `${monthOptions[0].year}-${monthOptions[0].month}`;
+      const nextCycleKey = `${monthOptions[1].year}-${monthOptions[1].month}`;
+      const existingMonthly = Array.isArray(editingItem?.monthlyDueDates)
+        ? editingItem.monthlyDueDates.filter(
+            (m) => m.monthKey !== curCycleKey && m.monthKey !== nextCycleKey
+          )
+        : [];
+      const builtMonthlyDates = [...existingMonthly];
+      if (!isWishList && resolvedPrimaryDate) {
+        builtMonthlyDates.push(toMonthlyDueDateEntry(curCycleKey, resolvedPrimaryDate));
+      }
+      if (!isWishList && finalExpenseType === 'recurring') {
+        const resolvedNextDate =
+          nextMonthDueDate ||
+          (resolvedPrimaryDate
+            ? resolveCycleDueDate(
+                {
+                  ...(editingItem || ({} as PlannedExpense)),
+                  dueDate: resolvedPrimaryDate,
+                  dueDates: finalDates,
+                  expenseType: finalExpenseType,
+                  recurrence: mappedRecurrence,
+                },
+                monthOptions[1]
+              )
+            : '');
+        if (resolvedNextDate) {
+          builtMonthlyDates.push(toMonthlyDueDateEntry(nextCycleKey, resolvedNextDate));
+        }
+      }
+
       if (editingItem?.id) {
         const updatePayload: Record<string, unknown> = {
           title: title.trim(),
@@ -925,6 +1201,7 @@ export default function ExpensesPage() {
           expectedAmount: numAmt,
           dueDate: resolvedPrimaryDate,
           dueDates: finalDates,
+          monthlyDueDates: builtMonthlyDates,
           recurrence: mappedRecurrence,
           expenseType: finalExpenseType,
           priority,
@@ -952,6 +1229,7 @@ export default function ExpensesPage() {
                   expectedAmount: numAmt,
                   dueDate: resolvedPrimaryDate,
                   dueDates: finalDates,
+                  monthlyDueDates: builtMonthlyDates,
                   recurrence: mappedRecurrence,
                   expenseType: finalExpenseType,
                   priority,
@@ -978,6 +1256,7 @@ export default function ExpensesPage() {
           actualPaidAmount: 0,
           dueDate: resolvedPrimaryDate,
           dueDates: finalDates,
+          monthlyDueDates: builtMonthlyDates,
           paymentStatus: 'pending',
           recurrence: mappedRecurrence,
           expenseType: finalExpenseType,
@@ -1047,6 +1326,10 @@ export default function ExpensesPage() {
     if (!payingItem || !payAmount || !user?.uid) return;
     if (isPayWalletLocked || selectedPayEnvelope?.isLocked) return;
     if (payWalletEnvelopes.length > 0 && !selectedPayEnvelope) return;
+    const requestedAmt = Number(payAmount) || 0;
+    if (requestedAmt <= 0) return;
+    if (requestedAmt > getWalletBalanceByKey(payWalletKey)) return;
+    if (selectedPayEnvelope && requestedAmt > selectedPayEnvelope.amount) return;
 
     setPaying(true);
     try {
@@ -1143,28 +1426,48 @@ export default function ExpensesPage() {
         createdAt: serverTimestamp(),
       });
 
-      // 3. Persist updated payment status to plannedExpenses in Firestore
+      // 3. Persist updated payment status to plannedExpenses in Firestore (including per-cycle state)
       if (payingItem.id) {
-        const prevPayments = Array.isArray(payingItem.payments)
-          ? payingItem.payments
-          : (payingItem.actualPaidAmount || 0) > 0
-          ? [{ amount: payingItem.actualPaidAmount || 0, date: new Date().toISOString() }]
-          : [];
-        const nextPayments = [...prevPayments, { amount: amt, date: new Date().toISOString() }];
-        const newPaid = nextPayments.reduce((s, p) => s + p.amount, 0);
+        const cycleState = getCyclePaymentState(payingItem, activeCycleKey, activeMonth.offset === 0);
+        const nextPayments = [...cycleState.payments, { amount: amt, date: new Date().toISOString() }];
+        const newPaid = Math.round(nextPayments.reduce((s, p) => s + (Number(p.amount) || 0), 0));
         const newStatus: PlannedExpense['paymentStatus'] =
           newPaid >= payingItem.expectedAmount ? 'paid' : 'partially_paid';
 
-        await updateDoc(doc(db, 'plannedExpenses', payingItem.id), {
-          actualPaidAmount: newPaid,
-          payments: nextPayments,
-          paymentStatus: newStatus,
-        });
+        const nextCyclePayments = {
+          ...(payingItem.cyclePayments || {}),
+          [activeCycleKey]: {
+            actualPaidAmount: newPaid,
+            paymentStatus: newStatus,
+            payments: nextPayments,
+          },
+        };
+
+        const firestoreUpdate: Record<string, unknown> = {
+          cyclePayments: nextCyclePayments,
+        };
+        if (activeMonth.offset === 0) {
+          firestoreUpdate.actualPaidAmount = newPaid;
+          firestoreUpdate.payments = nextPayments;
+          firestoreUpdate.paymentStatus = newStatus;
+        }
+
+        await updateDoc(doc(db, 'plannedExpenses', payingItem.id), firestoreUpdate);
 
         setPlannedList((prev) =>
           prev.map((item) =>
             item.id === payingItem.id
-              ? { ...item, actualPaidAmount: newPaid, payments: nextPayments, paymentStatus: newStatus }
+              ? {
+                  ...item,
+                  cyclePayments: nextCyclePayments,
+                  ...(activeMonth.offset === 0
+                    ? {
+                        actualPaidAmount: newPaid,
+                        payments: nextPayments,
+                        paymentStatus: newStatus,
+                      }
+                    : {}),
+                }
               : item
           )
         );
@@ -1259,7 +1562,7 @@ export default function ExpensesPage() {
       : 'bg-slate-50 border-slate-200 text-slate-900 placeholder-slate-400 focus:border-blue-500 focus:ring-blue-500/20'
   }`;
 
-  const labelClass = `block text-xs font-semibold mb-1.5 ${
+  const _labelClass = `block text-xs font-semibold mb-1.5 ${
     isDark ? 'text-slate-300' : 'text-slate-700'
   }`;
 
@@ -1836,6 +2139,91 @@ export default function ExpensesPage() {
             const todayStart = new Date();
             todayStart.setHours(0, 0, 0, 0);
 
+            type PriorityKey = 'essential' | 'important' | 'optional';
+            const getPriorityKey = (item: PlannedExpense): PriorityKey => {
+              if (item.priority === 'essential') return 'essential';
+              if (item.priority === 'important') return 'important';
+              return 'optional';
+            };
+
+            const PRIORITY_META: Record<
+              PriorityKey,
+              { label: string; badge: string; text: string; activePill: string }
+            > = {
+              essential: {
+                label: 'Essential',
+                badge: 'bg-rose-500',
+                text: isDark ? 'text-rose-400' : 'text-rose-500',
+                activePill: isDark
+                  ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                  : 'bg-rose-50 text-rose-700 border-rose-200',
+              },
+              important: {
+                label: 'Important',
+                badge: 'bg-amber-500',
+                text: isDark ? 'text-amber-400' : 'text-amber-500',
+                activePill: isDark
+                  ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                  : 'bg-amber-50 text-amber-800 border-amber-200',
+              },
+              optional: {
+                label: 'Optional',
+                badge: 'bg-sky-500',
+                text: isDark ? 'text-sky-400' : 'text-sky-500',
+                activePill: isDark
+                  ? 'bg-sky-500/20 text-sky-300 border-sky-500/40'
+                  : 'bg-sky-50 text-sky-700 border-sky-200',
+              },
+            };
+
+            const PriorityGlyph = ({
+              name,
+              className = 'h-3 w-3',
+            }: {
+              name: PriorityKey;
+              className?: string;
+            }) => (
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.1"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className={className}
+                aria-hidden="true"
+              >
+                {name === 'essential' ? (
+                  <polygon points="13 2 4 14 11 14 10 22 20 9 13 9 13 2" />
+                ) : name === 'important' ? (
+                  <polygon points="12 2 15 9 22 9.5 17 14.5 18.5 22 12 18 5.5 22 7 14.5 2 9.5 9 9" />
+                ) : (
+                  <>
+                    <path d="M5 19c0-8 5-13 14-14 0 9-5 14-13 14z" />
+                    <path d="M5 19l7-7" />
+                  </>
+                )}
+              </svg>
+            );
+
+            const RepeatGlyph = ({ className = 'h-3 w-3' }: { className?: string }) => (
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className={className}
+                aria-hidden="true"
+              >
+                <path d="M17 2l4 4-4 4" />
+                <path d="M3 11V9a3 3 0 013-3h15" />
+                <path d="M7 22l-4-4 4-4" />
+                <path d="M21 13v2a3 3 0 01-3 3H3" />
+              </svg>
+            );
+
             const resolveItemMeta = (item: PlannedExpense) => {
               const cycleState = getCyclePaymentState(item, activeCycleKey, activeMonth.offset === 0);
               const isPaid = cycleState.paymentStatus === 'paid';
@@ -1846,6 +2234,10 @@ export default function ExpensesPage() {
               );
               const isWeekly =
                 item.frequency === 'weekly' || item.recurrence === 'weekly';
+              const isRecurring =
+                !isWish &&
+                item.expenseType !== 'event_based' &&
+                item.recurrence !== 'one_time';
 
               const resolvedDates: string[] = (() => {
                 if (isWish) return [];
@@ -1864,11 +2256,11 @@ export default function ExpensesPage() {
                     item.recurrenceEndDate
                   );
                 }
-                if (Array.isArray(item.dueDates) && item.dueDates.length > 0) {
+                if (Array.isArray(item.dueDates) && item.dueDates.length > 0 && activeMonth.offset === 0) {
                   return item.dueDates;
                 }
-                const single = formatDueDate(item.dueDate);
-                return single ? [single] : [];
+                const cycleDate = resolveCycleDueDate(item, activeMonth);
+                return cycleDate ? [cycleDate] : [];
               })();
 
               const count = !isWish && resolvedDates.length > 1 ? resolvedDates.length : 1;
@@ -1899,9 +2291,27 @@ export default function ExpensesPage() {
 
               const paidSoFar = isPaid
                 ? monthlyTotal
-                : Math.min(monthlyTotal, Math.max(0, cycleState.actualPaidAmount));
+                : Math.min(
+                    monthlyTotal,
+                    Math.max(
+                      0,
+                      cycleState.payments.length > 0
+                        ? sumPaymentsInCycle(
+                            cycleState.payments,
+                            activeMonth.startDate,
+                            activeMonth.endDate
+                          )
+                        : cycleState.actualPaidAmount
+                    )
+                  );
               const remaining = Math.max(0, monthlyTotal - paidSoFar);
               const isPartiallyPaid = !isPaid && paidSoFar > 0;
+              const pKey = getPriorityKey(item);
+              const freqRaw = item.frequency || item.recurrence || 'monthly';
+              const freqLabel =
+                freqRaw === 'one_time'
+                  ? 'Once'
+                  : freqRaw.charAt(0).toUpperCase() + freqRaw.slice(1).replace('_', ' ');
 
               return {
                 item,
@@ -1910,6 +2320,9 @@ export default function ExpensesPage() {
                 paidSoFar,
                 remaining,
                 isWish,
+                isRecurring,
+                freqLabel,
+                pKey,
                 count,
                 monthlyTotal,
                 dueIn,
@@ -1917,1495 +2330,525 @@ export default function ExpensesPage() {
               };
             };
 
-            const enriched = filteredList.map(resolveItemMeta);
-            const pendingRows = enriched
-              .filter((r) => !r.isPaid)
-              .sort((a, b) => {
-                const aDue = a.dueIn ?? Number.POSITIVE_INFINITY;
-                const bDue = b.dueIn ?? Number.POSITIVE_INFINITY;
-                return aDue - bDue;
-              });
+            const enrichedAll = filteredList.map(resolveItemMeta);
+            const enriched =
+              priorityFilter === 'all'
+                ? enrichedAll
+                : enrichedAll.filter((r) => r.pKey === priorityFilter);
+
+            const sortByDue = (
+              a: ReturnType<typeof resolveItemMeta>,
+              b: ReturnType<typeof resolveItemMeta>
+            ) => {
+              const aDue = a.dueIn ?? Number.POSITIVE_INFINITY;
+              const bDue = b.dueIn ?? Number.POSITIVE_INFINITY;
+              return aDue - bDue;
+            };
+
+            const overdueRows = enriched
+              .filter((r) => !r.isPaid && !r.isWish && r.dueIn !== null && r.dueIn < 0)
+              .sort(sortByDue);
+            const soonRows = enriched
+              .filter(
+                (r) =>
+                  !r.isPaid &&
+                  !r.isWish &&
+                  r.dueIn !== null &&
+                  r.dueIn >= 0 &&
+                  r.dueIn <= 7
+              )
+              .sort(sortByDue);
+            const laterRows = enriched
+              .filter((r) => !r.isPaid && (r.isWish || r.dueIn === null || r.dueIn > 7))
+              .sort(sortByDue);
             const paidRows = enriched.filter((r) => r.isPaid);
 
-            const renderStatusBadge = (r: ReturnType<typeof resolveItemMeta>) => {
-              let text = 'Paid';
-              let cls = isDark
-                ? 'bg-emerald-950/90 text-emerald-400'
-                : 'bg-emerald-50 text-emerald-700';
-
-              if (!r.isPaid) {
-                if (r.isWish) {
-                  text = 'Wish List';
-                  cls = isDark
-                    ? 'bg-violet-950/90 text-violet-300'
-                    : 'bg-violet-50 text-violet-700';
-                } else if (r.dueIn === null) {
-                  text = 'Pending';
-                  cls = isDark
-                    ? 'bg-amber-950/90 text-amber-400'
-                    : 'bg-amber-50 text-amber-700';
-                } else if (r.dueIn < 0) {
-                  const days = -r.dueIn;
-                  text = `Overdue by ${days} day${days > 1 ? 's' : ''}`;
-                  cls = isDark
-                    ? 'bg-red-950/90 text-red-400'
-                    : 'bg-red-50 text-red-700';
-                } else {
-                  text =
-                    r.dueIn === 0
-                      ? 'Due today'
-                      : `Due in ${r.dueIn} day${r.dueIn > 1 ? 's' : ''}`;
-                  cls = isDark
-                    ? 'bg-amber-950/90 text-amber-400'
-                    : 'bg-amber-50 text-amber-700';
-                }
+            const getStatusMeta = (r: ReturnType<typeof resolveItemMeta>) => {
+              if (r.isPaid) {
+                return {
+                  label: 'Paid',
+                  cls: isDark ? 'text-emerald-400' : 'text-emerald-600',
+                };
               }
+              if (r.isWish) {
+                return {
+                  label: 'Wish list',
+                  cls: isDark ? 'text-violet-400' : 'text-violet-600',
+                };
+              }
+              if (r.dueIn === null) {
+                return {
+                  label: 'Pending',
+                  cls: isDark ? 'text-slate-400' : 'text-slate-500',
+                };
+              }
+              if (r.dueIn < 0) {
+                const days = Math.abs(r.dueIn);
+                return {
+                  label: `Overdue by ${days} day${days === 1 ? '' : 's'}`,
+                  cls: isDark ? 'text-rose-400' : 'text-rose-600',
+                };
+              }
+              if (r.dueIn === 0) {
+                return {
+                  label: 'Due today',
+                  cls: isDark ? 'text-rose-400' : 'text-rose-600',
+                };
+              }
+              if (r.dueIn === 1) {
+                return {
+                  label: 'Due tomorrow',
+                  cls: isDark ? 'text-amber-400' : 'text-amber-600',
+                };
+              }
+              if (r.dueIn <= 7) {
+                return {
+                  label: `Due in ${r.dueIn} days`,
+                  cls: isDark ? 'text-amber-400' : 'text-amber-600',
+                };
+              }
+              return {
+                label: `Due in ${r.dueIn} days`,
+                cls: isDark ? 'text-emerald-400' : 'text-emerald-600',
+              };
+            };
 
+            const renderRow = (r: ReturnType<typeof resolveItemMeta>) => {
+              const isOverdue = !r.isPaid && !r.isWish && r.dueIn !== null && r.dueIn < 0;
+              const pMeta = PRIORITY_META[r.pKey];
+              const status = getStatusMeta(r);
               return (
-                <span
-                  className={`mt-1 inline-block rounded-full px-2 py-0.5 text-[11px] font-medium ${cls}`}
-                >
-                  {text}
-                </span>
+                <li key={r.item.id}>
+                  <button
+                    type="button"
+                    onClick={() => setDetailItem(r.item)}
+                    className={`flex w-full items-center gap-3 rounded-2xl border p-3 text-left transition-all active:scale-[0.99] cursor-pointer ${
+                      isOverdue
+                        ? isDark
+                          ? 'border-rose-500/30 bg-rose-950/30 hover:bg-rose-950/45'
+                          : 'border-rose-200 bg-rose-50/70 hover:bg-rose-50'
+                        : isDark
+                        ? 'border-slate-800 bg-slate-900/70 hover:border-slate-700 hover:bg-slate-800/80'
+                        : 'border-slate-100 bg-white shadow-sm hover:border-slate-200 hover:bg-slate-50/80'
+                    }`}
+                  >
+                    <div className="relative shrink-0">
+                      <ExpenseCategoryIconBadge
+                        title={r.item.title}
+                        category={r.item.category}
+                        isDark={isDark}
+                      />
+                      <span
+                        title={pMeta.label}
+                        className={`absolute -bottom-1 -right-1 flex h-4.5 w-4.5 items-center justify-center rounded-full text-white ring-2 ${pMeta.badge} ${
+                          isOverdue
+                            ? isDark
+                              ? 'ring-rose-950'
+                              : 'ring-rose-50'
+                            : isDark
+                            ? 'ring-slate-900'
+                            : 'ring-white'
+                        }`}
+                      >
+                        <PriorityGlyph name={r.pKey} className="h-2.5 w-2.5" />
+                      </span>
+                    </div>
+
+                    <div className="min-w-0 flex-1">
+                      <p
+                        className={`truncate text-sm sm:text-[15px] font-semibold ${
+                          r.isPaid
+                            ? isDark
+                              ? 'line-through text-slate-500'
+                              : 'line-through text-slate-400'
+                            : isDark
+                            ? 'text-slate-50'
+                            : 'text-slate-900'
+                        }`}
+                      >
+                        {r.item.title}
+                      </p>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                        <span className={`font-medium ${status.cls}`}>
+                          {status.label}
+                        </span>
+                        {r.isRecurring && (
+                          <span
+                            className={`inline-flex items-center gap-1 ${
+                              isDark ? 'text-slate-400' : 'text-slate-500'
+                            }`}
+                          >
+                            <RepeatGlyph className="h-3 w-3" />
+                            {r.freqLabel}
+                          </span>
+                        )}
+                        {r.count > 1 && (
+                          <span
+                            className={`${
+                              isDark ? 'text-slate-500' : 'text-slate-400'
+                            }`}
+                          >
+                            • {r.count} dates
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="shrink-0 text-right">
+                      <p
+                        className={`text-sm sm:text-[15px] font-bold tabular-nums ${
+                          r.isPaid
+                            ? isDark
+                              ? 'text-slate-400'
+                              : 'text-slate-500'
+                            : isDark
+                            ? 'text-slate-50'
+                            : 'text-slate-900'
+                        }`}
+                      >
+                        {fmtRow(r.isPaid ? r.monthlyTotal : r.remaining)}
+                      </p>
+                      {r.isPartiallyPaid && (
+                        <p
+                          className={`text-[10px] font-medium tabular-nums ${
+                            isDark ? 'text-sky-400' : 'text-sky-600'
+                          }`}
+                        >
+                          {fmtRow(r.paidSoFar)} / {fmtRow(r.monthlyTotal)} paid
+                        </p>
+                      )}
+                      <p
+                        className={`mt-0.5 text-[11px] font-medium ${
+                          isDark ? 'text-slate-400' : 'text-slate-500'
+                        }`}
+                      >
+                        {r.dateLabel}
+                      </p>
+                    </div>
+                  </button>
+                </li>
               );
             };
 
             const renderGroup = (
               heading: string,
-              rows: ReturnType<typeof resolveItemMeta>[]
+              rows: ReturnType<typeof resolveItemMeta>[],
+              toneCls: string,
+              collapsible?: { open: boolean; onToggle: () => void }
             ) => {
               if (!rows.length) return null;
               const groupTotal = rows.reduce(
                 (s, r) => s + (r.isPaid ? r.monthlyTotal : r.remaining),
                 0
               );
+              const HeaderTag = collapsible ? 'button' : 'div';
               return (
-                <div>
-                  <div className="mt-3 mb-1 flex items-center justify-between px-1">
-                    <p
-                      className={`text-xs font-medium ${
-                        isDark ? 'text-slate-400' : 'text-gray-500'
-                      }`}
-                    >
-                      {heading} ({rows.length})
-                    </p>
+                <section className="space-y-2">
+                  <HeaderTag
+                    {...(collapsible
+                      ? { type: 'button' as const, onClick: collapsible.onToggle }
+                      : {})}
+                    className={`flex w-full items-center justify-between px-1 ${
+                      collapsible ? 'cursor-pointer py-0.5' : ''
+                    }`}
+                  >
+                    <span className={`inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider ${toneCls}`}>
+                      {heading}
+                      <span
+                        className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+                          isDark
+                            ? 'bg-white/10 text-slate-300'
+                            : 'bg-slate-100 text-slate-600'
+                        }`}
+                      >
+                        {rows.length}
+                      </span>
+                      {collapsible && (
+                        <svg
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2.2"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          className={`h-3.5 w-3.5 transition-transform duration-200 ${
+                            collapsible.open ? 'rotate-180' : ''
+                          }`}
+                          aria-hidden="true"
+                        >
+                          <path d="M6 9l6 6 6-6" />
+                        </svg>
+                      )}
+                    </span>
                     <span
                       className={`text-xs font-semibold tabular-nums ${
-                        isDark ? 'text-slate-400' : 'text-gray-500'
+                        isDark ? 'text-slate-400' : 'text-slate-500'
                       }`}
                     >
                       {fmtRow(groupTotal)}
                     </span>
-                  </div>
-                  <ul>
-                    {rows.map((r) => (
-                      <li
-                        key={r.item.id}
-                        onClick={() => setDetailItem(r.item)}
-                        role="button"
-                        tabIndex={0}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            setDetailItem(r.item);
-                          }
-                        }}
-                        className={`flex items-center gap-3 border-b py-3 px-1 last:border-0 transition-colors cursor-pointer rounded-xl ${
-                          isDark
-                            ? 'border-gray-800 hover:bg-white/5'
-                            : 'border-gray-100 hover:bg-gray-50'
-                        }`}
-                      >
-                        <ExpenseCategoryIconBadge
-                          title={r.item.title}
-                          category={r.item.category}
-                          isDark={isDark}
-                        />
-                        <div className="min-w-0 flex-1">
-                          <p
-                            className={`truncate text-[15px] font-medium ${
-                              isDark ? 'text-gray-50' : 'text-gray-900'
-                            }`}
-                          >
-                            {r.item.title}
-                          </p>
-                          <p
-                            className={`mt-0.5 text-xs ${
-                              isDark ? 'text-gray-400' : 'text-gray-500'
-                            }`}
-                          >
-                            {r.isPaid ? 'Paid on' : r.isWish ? 'Wish list •' : 'Due'}{' '}
-                            {r.dateLabel}
-                            {r.count > 1 ? ` • ${r.count} dates` : ''}
-                          </p>
-                        </div>
-                        <div className="text-right shrink-0">
-                          <p
-                            className={`text-[15px] font-semibold tabular-nums ${
-                              isDark ? 'text-gray-50' : 'text-gray-900'
-                            }`}
-                          >
-                            {fmtRow(r.isPaid ? r.monthlyTotal : r.remaining)}
-                          </p>
-                          {r.isPartiallyPaid && (
-                            <p
-                              className={`text-[10px] font-medium tabular-nums ${
-                                isDark ? 'text-sky-400' : 'text-sky-600'
-                              }`}
-                            >
-                              {fmtRow(r.paidSoFar)} / {fmtRow(r.monthlyTotal)} paid
-                            </p>
-                          )}
-                          {renderStatusBadge(r)}
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
+                  </HeaderTag>
+                  {(!collapsible || collapsible.open) && (
+                    <ul className="space-y-2">{rows.map(renderRow)}</ul>
+                  )}
+                </section>
               );
             };
 
+            const filterPills: { key: 'all' | PriorityKey; label: string; count: number }[] = [
+              { key: 'all', label: 'All', count: enrichedAll.length },
+              {
+                key: 'essential',
+                label: 'Essential',
+                count: enrichedAll.filter((r) => r.pKey === 'essential').length,
+              },
+              {
+                key: 'important',
+                label: 'Important',
+                count: enrichedAll.filter((r) => r.pKey === 'important').length,
+              },
+              {
+                key: 'optional',
+                label: 'Optional',
+                count: enrichedAll.filter((r) => r.pKey === 'optional').length,
+              },
+            ];
+
             return (
-              <div className="px-0.5">
-                {renderGroup('To pay', pendingRows)}
-                {renderGroup('Paid', paidRows)}
+              <div className="space-y-4 px-0.5">
+                {/* Priority filter pills */}
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                  {filterPills.map((pill) => {
+                    const active = priorityFilter === pill.key;
+                    const cls = active
+                      ? pill.key === 'all'
+                        ? isDark
+                          ? 'bg-slate-100 text-slate-900 border-slate-100'
+                          : 'bg-slate-900 text-white border-slate-900'
+                        : PRIORITY_META[pill.key].activePill
+                      : isDark
+                      ? 'bg-slate-900/70 text-slate-300 border-slate-800 hover:border-slate-700'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50';
+                    return (
+                      <button
+                        key={pill.key}
+                        type="button"
+                        onClick={() => setPriorityFilter(pill.key)}
+                        className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${cls}`}
+                      >
+                        {pill.key !== 'all' && (
+                          <span className={active ? '' : PRIORITY_META[pill.key].text}>
+                            <PriorityGlyph name={pill.key} className="h-3 w-3" />
+                          </span>
+                        )}
+                        {pill.label}
+                        <span className="opacity-70 tabular-nums">{pill.count}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {enriched.length === 0 ? (
+                  <div
+                    className={`rounded-2xl border p-6 text-center text-sm ${
+                      isDark
+                        ? 'border-slate-800 bg-slate-900/40 text-slate-400'
+                        : 'border-slate-100 bg-slate-50 text-slate-500'
+                    }`}
+                  >
+                    No expenses with this priority filter.
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    {renderGroup(
+                      'Overdue',
+                      overdueRows,
+                      isDark ? 'text-rose-400' : 'text-rose-600'
+                    )}
+                    {renderGroup(
+                      'Next 7 days',
+                      soonRows,
+                      isDark ? 'text-amber-400' : 'text-amber-600'
+                    )}
+                    {renderGroup(
+                      'Later',
+                      laterRows,
+                      isDark ? 'text-slate-400' : 'text-slate-500'
+                    )}
+                    {renderGroup(
+                      'Paid',
+                      paidRows,
+                      isDark ? 'text-emerald-400' : 'text-emerald-600',
+                      {
+                        open: showPaidGroup,
+                        onToggle: () => setShowPaidGroup((prev) => !prev),
+                      }
+                    )}
+                  </div>
+                )}
               </div>
             );
           })()}
         </div>
       </div>
 
-      {/* ── Expense Detail Modal ──────────────────────────────── */}
+      {/* ── Expense Detail Modal (Receipt Dialog) ──────────────── */}
       {detailItem && (() => {
         const isGlobalWishList =
           detailItem.expenseType === 'wish_list' ||
           detailItem.priority === 'wish_list' ||
           detailItem.isGlobal;
-        const priorityMeta = PRIORITY_OPTIONS.find((p) => p.value === detailItem.priority);
-        const dueStr = isGlobalWishList ? '' : formatDueDate(detailItem.dueDate);
-        const freqLabel = isGlobalWishList
-          ? 'Global (Every Month)'
-          : detailItem.frequency ||
-            (detailItem.recurrence !== 'one_time' ? detailItem.recurrence : 'One-Time');
-        const typeLabel = isGlobalWishList
-          ? 'Wish List'
-          : detailItem.expenseType === 'event_based'
-          ? 'Event-Based'
-          : detailItem.expenseType === 'one_time' || detailItem.recurrence === 'one_time'
-          ? 'One-Time'
-          : 'Recurring';
-        const monthForLabel = (() => {
-          if (isGlobalWishList) return 'Every Month (Global)';
-          if (typeLabel === 'Recurring') return `${activeMonth.label} (Recurring)`;
-          if (dueStr) {
-            const d = new Date(dueStr);
-            if (!isNaN(d.getTime())) {
-              return `${MONTH_NAMES[d.getMonth()]} ${d.getFullYear()}`;
+        const dueStr = isGlobalWishList ? '' : resolveCycleDueDate(detailItem, activeMonth);
+        const cycleState = getCyclePaymentState(detailItem, activeCycleKey, activeMonth.offset === 0);
+
+        const handleQuickReceiptChange = async (patch: ExpenseReceiptPatch) => {
+          if (!detailItem.id) return;
+          const firestorePatch: Record<string, unknown> = {};
+          const localPatch: Partial<PlannedExpense> = {};
+
+          if (patch.title !== undefined) {
+            firestorePatch.title = patch.title;
+            localPatch.title = patch.title;
+          }
+
+          if (patch.dueOn !== undefined) {
+            const existingMonthly = Array.isArray(detailItem.monthlyDueDates)
+              ? detailItem.monthlyDueDates
+              : [];
+            const nextMonthlyDates = [
+              ...existingMonthly.filter((m) => m.monthKey !== activeCycleKey),
+              toMonthlyDueDateEntry(activeCycleKey, patch.dueOn),
+            ];
+            firestorePatch.monthlyDueDates = nextMonthlyDates;
+            localPatch.monthlyDueDates = nextMonthlyDates;
+            if (activeMonth.offset === 0) {
+              firestorePatch.dueDate = patch.dueOn;
+              localPatch.dueDate = patch.dueOn;
             }
           }
-          return activeMonth.label;
-        })();
-        const cycleState = getCyclePaymentState(detailItem, activeCycleKey, activeMonth.offset === 0);
-        const totalAmt = Number(detailItem.expectedAmount) || 0;
-        const payments: { amount: number; date: string }[] = cycleState.payments;
-        const paidSum = payments.reduce((s, p) => s + (Number(p.amount) || 0), 0);
-        const remainingAmt = Math.max(0, totalAmt - paidSum);
-        const done = remainingAmt <= 0 && totalAmt > 0;
-        const pct = totalAmt > 0 ? Math.min(100, Math.round((paidSum / totalAmt) * 100)) : 0;
 
-        const fmtNum = (n: number) => Math.round(Number(n || 0)).toLocaleString('en-PK');
-        const fmtShortD = (s: string | Date) => {
-          const d =
-            typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s)
-              ? (() => {
-                  const [y, m, day] = s.split('-').map(Number);
-                  return new Date(y, m - 1, day);
-                })()
-              : new Date(s);
-          return isNaN(d.getTime())
-            ? ''
-            : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
-        };
+          if (patch.priority !== undefined) {
+            const mappedPriority: PlannedExpense['priority'] =
+              patch.priority === 'Essential'
+                ? 'essential'
+                : patch.priority === 'Important'
+                ? 'important'
+                : 'lifestyle';
+            firestorePatch.priority = mappedPriority;
+            localPatch.priority = mappedPriority;
+          }
 
-        const todayStart = new Date();
-        todayStart.setHours(0, 0, 0, 0);
-        const firstDueIso =
-          (Array.isArray(detailItem.dueDates) && detailItem.dueDates[0]) ||
-          formatDueDate(detailItem.dueDate);
-        const overdue = (() => {
-          if (done || !firstDueIso || activeMonth.offset > 0) return false;
-          const [y, m, d] = firstDueIso.split('-').map(Number);
-          if (!y || !m || !d) return false;
-          return new Date(y, m - 1, d) < todayStart;
-        })();
-
-        const statusChip = done
-          ? {
-              label: `Settled · ${pct}%`,
-              cls: isDark ? 'bg-emerald-500/20 text-emerald-300' : 'bg-emerald-100 text-emerald-800',
+          if (patch.type !== undefined) {
+            const nextType: PlannedExpense['expenseType'] =
+              patch.type === 'One-Time' ? 'one_time' : 'recurring';
+            firestorePatch.expenseType = nextType;
+            localPatch.expenseType = nextType;
+            if (nextType === 'one_time') {
+              firestorePatch.frequency = 'one_time';
+              firestorePatch.recurrence = 'one_time';
+              localPatch.frequency = 'one_time';
+              localPatch.recurrence = 'one_time';
+            } else if (
+              !detailItem.frequency ||
+              detailItem.frequency === 'one_time' ||
+              detailItem.recurrence === 'one_time'
+            ) {
+              firestorePatch.frequency = 'monthly';
+              firestorePatch.recurrence = 'monthly';
+              localPatch.frequency = 'monthly';
+              localPatch.recurrence = 'monthly';
             }
-          : paidSum > 0
-          ? {
-              label: `Partly paid · ${pct}%`,
-              cls: isDark ? 'bg-amber-500/20 text-amber-300' : 'bg-amber-100 text-amber-800',
-            }
-          : {
-              label: `Unpaid · ${pct}%`,
-              cls: isDark ? 'bg-white/10 text-slate-300' : 'bg-gray-100 text-gray-600',
+          }
+
+          if (patch.frequency !== undefined) {
+            const freqMap: Record<
+              NonNullable<ExpenseReceiptPatch['frequency']>,
+              PlannedExpense['recurrence']
+            > = {
+              Once: 'one_time',
+              Daily: 'daily',
+              Weekly: 'weekly',
+              Monthly: 'monthly',
+              Yearly: 'yearly',
             };
+            const mappedFreq = freqMap[patch.frequency];
+            const mappedType: PlannedExpense['expenseType'] =
+              mappedFreq === 'one_time' ? 'one_time' : 'recurring';
+            firestorePatch.frequency = mappedFreq;
+            firestorePatch.recurrence = mappedFreq;
+            firestorePatch.expenseType = mappedType;
+            localPatch.frequency = mappedFreq;
+            localPatch.recurrence = mappedFreq;
+            localPatch.expenseType = mappedType;
+          }
 
-        const ringGap = done
-          ? isDark
-            ? 'ring-[#162721]'
-            : 'ring-emerald-50'
-          : isDark
-          ? 'ring-[#1f2430]'
-          : 'ring-white';
-
-        const openAddPayment = () => {
-          const last = payments.length
-            ? payments[payments.length - 1].amount
-            : Math.round(totalAmt / 4);
-          setDetailPayInput(String(Math.min(remainingAmt, Math.max(1, last))));
-          setDetailSelectedMilestone(null);
-          setDetailPayError('');
-          setDetailAddingPay(true);
-        };
-
-        const saveInlinePayment = async () => {
-          const a = Math.round(Number(detailPayInput));
-          if (!a || a <= 0) return setDetailPayError('Enter an amount');
-          if (a > remainingAmt) return setDetailPayError(`Only ${fmtNum(remainingAmt)} left`);
-          const next = [...payments, { amount: a, date: new Date().toISOString() }];
-          await handleUpdateDetailPayments(detailItem, next);
-          setDetailAddingPay(false);
-          setDetailPayError('');
-        };
-
-        const markSettledNow = async () => {
-          if (remainingAmt <= 0) return;
-          const next = [...payments, { amount: remainingAmt, date: new Date().toISOString() }];
-          await handleUpdateDetailPayments(detailItem, next);
-          setDetailAddingPay(false);
-        };
-
-        const removeMilestone = async () => {
-          if (detailSelectedMilestone === null) return;
-          const next = payments.filter((_, idx) => idx !== detailSelectedMilestone);
-          await handleUpdateDetailPayments(detailItem, next);
-          setDetailSelectedMilestone(null);
+          const updated: PlannedExpense = { ...detailItem, ...localPatch };
+          setDetailItem(updated);
+          setPlannedList((prev) => prev.map((it) => (it.id === detailItem.id ? updated : it)));
+          await updateDoc(doc(db, 'plannedExpenses', detailItem.id), firestorePatch);
         };
 
         return (
-          <Dialog
+          <ExpenseReceiptDialog
             open={Boolean(detailItem)}
+            expense={detailItem}
+            dueDateIso={dueStr}
+            payments={cycleState.payments}
+            isFutureCycle={activeMonth.offset > 0}
+            isDark={isDark}
             onClose={() => setDetailItem(null)}
-            fullWidth
-            maxWidth="xs"
-            PaperProps={{
-              sx: {
-                backgroundColor: done
-                  ? isDark
-                    ? '#162721'
-                    : '#ecfdf5'
-                  : isDark
-                  ? '#1f2430'
-                  : '#ffffff',
-                color: isDark ? '#f8fafc' : '#0f172a',
-                borderRadius: 3.5,
-                border: done
-                  ? isDark
-                    ? '1px solid rgba(16, 185, 129, 0.35)'
-                    : '1px solid #a7f3d0'
-                  : overdue
-                  ? isDark
-                    ? '1px solid rgba(239, 68, 68, 0.35)'
-                    : '1px solid #fecaca'
-                  : isDark
-                  ? '1px solid rgba(148, 163, 184, 0.2)'
-                  : '1px solid #e2e8f0',
-                boxShadow: isDark
-                  ? '0 24px 48px rgba(0,0,0,0.55)'
-                  : '0 24px 48px rgba(15,23,42,0.12)',
-              },
+            onQuickChange={handleQuickReceiptChange}
+            onMarkPaid={(customAmt) => {
+              const target = detailItem;
+              setDetailItem(null);
+              openPayModalForExpense(target, customAmt);
             }}
-          >
-            {/* Header + Progress Bar */}
-            <div className="px-4 pt-4 pb-3">
-              <div className="flex items-start justify-between gap-2">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <ExpenseCategoryIconBadge
-                    title={detailItem.title}
-                    category={detailItem.category}
-                    isDark={isDark}
-                  />
-                  <div className="min-w-0">
-                    <p className={`truncate text-base font-semibold ${isDark ? 'text-white' : 'text-gray-900'}`}>
-                      {detailItem.title}
-                    </p>
-                    <p className={`text-[13px] ${isDark ? 'text-slate-400' : 'text-gray-500'}`}>
-                      {done
-                        ? `${fmtNum(totalAmt)} PKR paid in full`
-                        : `${fmtNum(remainingAmt)} left of ${fmtNum(totalAmt)} PKR`}
-                      {firstDueIso && !done && (
-                        <span className={overdue ? 'text-red-500 font-medium' : ''}>
-                          {' '}
-                          · Due {fmtShortD(firstDueIso)}
-                        </span>
-                      )}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <span className={`whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium ${statusChip.cls}`}>
-                    {statusChip.label}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setDetailItem(null)}
-                    className={`p-1 rounded-full transition cursor-pointer ${
-                      isDark
-                        ? 'text-slate-400 hover:text-white hover:bg-white/10'
-                        : 'text-gray-400 hover:text-gray-700 hover:bg-gray-100'
-                    }`}
-                    aria-label="Close detail"
-                  >
-                    <X size={16} />
-                  </button>
-                </div>
-              </div>
-
-              <div className={`mt-3 h-1.5 overflow-hidden rounded-full ${isDark ? 'bg-white/10' : 'bg-gray-100'}`}>
-                <div
-                  className="h-full rounded-full bg-emerald-500 transition-all duration-300"
-                  style={{ width: `${pct}%` }}
-                />
-              </div>
-            </div>
-
-            {/* Body */}
-            <div
-              className={`border-t px-4 pb-4 pt-3 space-y-4 ${
-                isDark ? 'border-white/10' : 'border-gray-100'
-              }`}
-            >
-              {/* Payments Milestone Timeline */}
-              <div>
-                <div className="flex items-center justify-between">
-                  <p className={`text-xs font-semibold uppercase tracking-wide ${isDark ? 'text-slate-400' : 'text-gray-500'}`}>
-                    Payments
-                  </p>
-                  <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-gray-400'}`}>
-                    {payments.length === 0
-                      ? 'None yet'
-                      : `${payments.length} payment${payments.length > 1 ? 's' : ''} made`}
-                  </p>
-                </div>
-
-                <div className="mt-2 flex overflow-x-auto py-1">
-                  {payments.map((p, i) => {
-                    const isLast = i === payments.length - 1;
-                    return (
-                      <div key={i} className="relative w-20 flex-none text-center">
-                        <div
-                          className={`absolute top-3.5 h-0.5 bg-emerald-500 ${i === 0 ? 'left-1/2' : 'left-0'} ${
-                            done && isLast ? 'right-1/2' : 'right-0'
-                          }`}
-                        />
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setDetailAddingPay(false);
-                            setDetailSelectedMilestone(detailSelectedMilestone === i ? null : i);
-                          }}
-                          aria-label={`Payment ${fmtNum(p.amount)}`}
-                          className={`relative z-10 mx-auto flex h-7 w-7 items-center justify-center rounded-full bg-emerald-500 text-white shadow-xs ring-4 transition hover:scale-105 cursor-pointer ${ringGap} ${
-                            detailSelectedMilestone === i
-                              ? 'outline outline-2 outline-offset-2 outline-emerald-500'
-                              : ''
-                          }`}
-                        >
-                          <Check size={14} strokeWidth={2.75} />
-                        </button>
-                        <p className={`mt-1.5 text-sm font-semibold tabular-nums ${isDark ? 'text-white' : 'text-gray-900'}`}>
-                          {fmtNum(p.amount)}
-                        </p>
-                        <p className={`text-[11px] ${isDark ? 'text-slate-400' : 'text-gray-500'}`}>
-                          {fmtShortD(p.date)}
-                        </p>
-                      </div>
-                    );
-                  })}
-
-                  {!done && (
-                    <div className="relative w-20 flex-none text-center">
-                      <div
-                        className={`absolute right-1/2 top-3.5 border-t-2 border-dashed ${
-                          isDark ? 'border-slate-600' : 'border-gray-300'
-                        } ${payments.length === 0 ? 'left-1/2' : 'left-0'}`}
-                      />
-                      <button
-                        type="button"
-                        onClick={openAddPayment}
-                        aria-label="Add partial payment"
-                        className={`relative z-10 mx-auto flex h-7 w-7 items-center justify-center rounded-full border-2 border-dashed shadow-xs ring-4 transition hover:scale-105 cursor-pointer ${ringGap} ${
-                          isDark
-                            ? 'border-slate-500 bg-[#282e3d] text-slate-200 hover:border-emerald-400 hover:text-emerald-300'
-                            : 'border-gray-400 bg-white text-gray-700 hover:border-emerald-500 hover:bg-emerald-50'
-                        }`}
-                      >
-                        <Plus size={14} strokeWidth={2.75} />
-                      </button>
-                      <p className={`mt-1.5 text-sm font-medium tabular-nums ${isDark ? 'text-slate-400' : 'text-gray-500'}`}>
-                        {fmtNum(remainingAmt)}
-                      </p>
-                      <p className={`text-[11px] ${isDark ? 'text-slate-500' : 'text-gray-500'}`}>due</p>
-                    </div>
-                  )}
-                </div>
-
-                {/* Inline Add Payment Form */}
-                {detailAddingPay && (
-                  <div className="mt-2.5">
-                    <div className="flex items-center gap-1.5">
-                      <input
-                        autoFocus
-                        type="number"
-                        inputMode="numeric"
-                        value={detailPayInput}
-                        placeholder="Amount"
-                        onChange={(e) => {
-                          setDetailPayInput(e.target.value);
-                          setDetailPayError('');
-                        }}
-                        onKeyDown={(e) => e.key === 'Enter' && saveInlinePayment()}
-                        className={`h-9 min-w-0 flex-1 rounded-lg border px-2.5 text-sm outline-none focus:border-emerald-500 ${
-                          isDark
-                            ? 'border-white/15 bg-[#282e3d] text-white'
-                            : 'border-gray-300 bg-white text-gray-900'
-                        }`}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setDetailPayInput(String(remainingAmt))}
-                        className={`h-9 whitespace-nowrap rounded-lg border px-2.5 text-xs font-medium transition active:scale-95 cursor-pointer ${
-                          isDark
-                            ? 'border-white/15 text-slate-200 hover:bg-white/10'
-                            : 'border-gray-300 text-gray-800 hover:bg-gray-50'
-                        }`}
-                      >
-                        Full {fmtNum(remainingAmt)}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={detailSavingPay}
-                        onClick={saveInlinePayment}
-                        aria-label="Save payment"
-                        className="flex h-9 w-9 flex-none items-center justify-center rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white active:scale-95 disabled:opacity-50 cursor-pointer"
-                      >
-                        <Check size={16} strokeWidth={2.75} />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setDetailAddingPay(false)}
-                        aria-label="Cancel"
-                        className={`flex h-9 w-9 flex-none items-center justify-center rounded-lg border active:scale-95 cursor-pointer ${
-                          isDark
-                            ? 'border-white/15 text-slate-300 hover:bg-white/10'
-                            : 'border-gray-300 text-gray-700 hover:bg-gray-50'
-                        }`}
-                      >
-                        <X size={15} strokeWidth={2.5} />
-                      </button>
-                    </div>
-                    {detailPayError ? (
-                      <p className="mt-1.5 text-xs text-red-500">{detailPayError}</p>
-                    ) : (
-                      <p className={`mt-1.5 text-[11px] ${isDark ? 'text-slate-400' : 'text-gray-400'}`}>
-                        Saved with today&apos;s date ({fmtShortD(new Date())})
-                      </p>
-                    )}
-                  </div>
-                )}
-
-                {/* Remove Tapped Milestone */}
-                {detailSelectedMilestone !== null && payments[detailSelectedMilestone] && (
-                  <div className="mt-2.5 flex items-center justify-between gap-2">
-                    <span className={`text-xs ${isDark ? 'text-slate-400' : 'text-gray-500'}`}>
-                      {fmtNum(payments[detailSelectedMilestone].amount)} paid on{' '}
-                      {fmtShortD(payments[detailSelectedMilestone].date)}
-                    </span>
-                    <button
-                      type="button"
-                      disabled={detailSavingPay}
-                      onClick={removeMilestone}
-                      className={`flex h-8 items-center gap-1 rounded-lg border px-2.5 text-xs font-medium text-red-500 transition active:scale-95 cursor-pointer ${
-                        isDark
-                          ? 'border-white/15 hover:bg-red-500/15'
-                          : 'border-gray-300 hover:bg-red-50'
-                      }`}
-                    >
-                      <Trash2 size={13} /> Remove
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {/* Compact Details Grid */}
-              <dl
-                className={`grid grid-cols-2 gap-x-4 gap-y-2.5 border-t pt-3 ${
-                  isDark ? 'border-white/10' : 'border-gray-100'
-                }`}
-              >
-                <div>
-                  <dt className={`text-xs ${isDark ? 'text-slate-400' : 'text-gray-500'}`}>Month for</dt>
-                  <dd className="mt-0.5 text-sm font-medium">{monthForLabel}</dd>
-                </div>
-                {dueStr && (
-                  <div>
-                    <dt className={`text-xs ${isDark ? 'text-slate-400' : 'text-gray-500'}`}>Due date</dt>
-                    <dd className={`mt-0.5 text-sm font-medium ${overdue ? 'text-red-500' : ''}`}>
-                      {dueStr}
-                      {overdue && ' · Overdue'}
-                    </dd>
-                  </div>
-                )}
-                <div>
-                  <dt className={`text-xs ${isDark ? 'text-slate-400' : 'text-gray-500'}`}>Type</dt>
-                  <dd className="mt-0.5 text-sm font-medium capitalize">{typeLabel}</dd>
-                </div>
-                <div>
-                  <dt className={`text-xs ${isDark ? 'text-slate-400' : 'text-gray-500'}`}>Frequency</dt>
-                  <dd className="mt-0.5 text-sm font-medium capitalize">{freqLabel}</dd>
-                </div>
-                {priorityMeta && (
-                  <div>
-                    <dt className={`text-xs ${isDark ? 'text-slate-400' : 'text-gray-500'}`}>Priority</dt>
-                    <dd className="mt-0.5">
-                      <span
-                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium ${
-                          isDark ? priorityMeta.darkBadge : priorityMeta.lightBadge
-                        }`}
-                      >
-                        {priorityMeta.label}
-                      </span>
-                    </dd>
-                  </div>
-                )}
-                {typeof detailItem.allocatedBudget === 'number' && (
-                  <div>
-                    <dt className={`text-xs ${isDark ? 'text-slate-400' : 'text-gray-500'}`}>Budget</dt>
-                    <dd className="mt-0.5 text-sm font-semibold text-teal-500">
-                      {formatRs(detailItem.allocatedBudget)}
-                    </dd>
-                  </div>
-                )}
-              </dl>
-
-              {detailItem.notes && (
-                <p className={`text-xs leading-relaxed ${isDark ? 'text-slate-300' : 'text-gray-600'}`}>
-                  {detailItem.notes}
-                </p>
-              )}
-
-              {/* Action Buttons */}
-              <div
-                className={`flex flex-wrap items-center gap-2 border-t pt-3 ${
-                  isDark ? 'border-white/10' : 'border-gray-100'
-                }`}
-              >
-                {!done && (
-                  <button
-                    type="button"
-                    disabled={detailSavingPay}
-                    onClick={markSettledNow}
-                    className="flex h-9 items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3.5 text-sm font-medium text-white active:scale-95 disabled:opacity-50 cursor-pointer"
-                  >
-                    <Check size={15} strokeWidth={2.5} /> Mark paid
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => openEditModal(detailItem)}
-                  className={`flex h-9 items-center gap-1.5 rounded-lg border px-3.5 text-sm font-medium active:scale-95 cursor-pointer ${
-                    isDark
-                      ? 'border-white/15 text-slate-200 hover:bg-white/10'
-                      : 'border-gray-300 text-gray-800 hover:bg-gray-50'
-                  }`}
-                >
-                  <Pencil size={14} /> Edit
-                </button>
-
-                {detailConfirmDel ? (
-                  <span className={`ml-auto flex items-center gap-1.5 text-xs ${isDark ? 'text-slate-300' : 'text-gray-600'}`}>
-                    Delete?
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteExpense(detailItem.id)}
-                      className="h-9 rounded-lg bg-red-600 hover:bg-red-500 px-3 text-sm font-medium text-white active:scale-95 cursor-pointer"
-                    >
-                      Yes
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setDetailConfirmDel(false)}
-                      className={`h-9 rounded-lg border px-3 text-sm active:scale-95 cursor-pointer ${
-                        isDark
-                          ? 'border-white/15 text-slate-200 hover:bg-white/10'
-                          : 'border-gray-300 text-gray-800 hover:bg-gray-50'
-                      }`}
-                    >
-                      No
-                    </button>
-                  </span>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setDetailConfirmDel(true)}
-                    className={`ml-auto flex h-9 items-center gap-1.5 rounded-lg px-3 text-sm font-medium text-red-500 active:scale-95 cursor-pointer ${
-                      isDark ? 'hover:bg-red-500/15' : 'hover:bg-red-50'
-                    }`}
-                  >
-                    <Trash2 size={14} /> Delete
-                  </button>
-                )}
-              </div>
-            </div>
-          </Dialog>
+            onRemoveMilestone={async (idx) => {
+              const next = cycleState.payments.filter((_, i) => i !== idx);
+              await handleUpdateDetailPayments(detailItem, next);
+            }}
+            onEdit={() => openEditModal(detailItem)}
+            onDelete={() => handleDeleteExpense(detailItem.id)}
+          />
         );
       })()}
 
-      {/* ── Responsive Add / Edit Expense Modal (Full width on mobile, centered on desktop) ── */}
-      <Dialog
+      {/* ── Improved Create / Edit Expense Dialog ──────────────── */}
+      <ExpenseCreateDialog
         open={openAddModal}
         onClose={() => {
           resetForm();
           setOpenAddModal(false);
         }}
-        fullWidth
-        maxWidth="sm"
-        PaperProps={{
-          sx: {
-            width: '100%',
-            maxWidth: { xs: '100%', sm: 600 },
-            mx: { xs: 1.5, sm: 3 },
-            my: { xs: 2.5, sm: 4 },
-            backgroundColor: isDark ? '#1f2430' : '#ffffff',
-            color: isDark ? '#f8fafc' : '#0f172a',
-            borderRadius: 4,
-            border: isDark ? '1px solid rgba(148, 163, 184, 0.2)' : '1px solid #e2e8f0',
-            boxShadow: isDark
-              ? '0 24px 48px rgba(0,0,0,0.55)'
-              : '0 24px 48px rgba(15,23,42,0.12)',
-          },
-        }}
-      >
-        <form onSubmit={handleSaveExpense} noValidate>
-          <DialogTitle
-            sx={{ py: 2.5, px: { xs: 2.5, sm: 3 } }}
-            className={`flex items-center justify-between border-b ${
-              isDark ? 'border-white/10' : 'border-slate-200'
-            }`}
-          >
-            <div>
-              <h2
-                className={`text-lg font-bold tracking-tight ${
-                  isDark ? 'text-white' : 'text-slate-900'
-                }`}
-              >
-                {editingItem ? 'Edit Expense' : 'Add New Expense'}
-              </h2>
-              <p className={`text-xs ${isDark ? 'text-neutral-400' : 'text-slate-500'}`}>
-                {editingItem
-                  ? 'Update the details of this expense'
-                  : 'Save a monthly, one-time, or event-based expense to your account'}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                resetForm();
-                setOpenAddModal(false);
-              }}
-              className={`p-1.5 rounded-full transition cursor-pointer ${
-                isDark
-                  ? 'text-neutral-400 hover:text-white hover:bg-white/10'
-                  : 'text-slate-400 hover:text-slate-900 hover:bg-slate-100'
-              }`}
-              aria-label="Close"
-            >
-              <X size={18} />
-            </button>
-          </DialogTitle>
-
-          <DialogContent
-            sx={{ pt: '24px !important', pb: 3, px: { xs: 2.5, sm: 3 } }}
-            className="flex flex-col gap-4 max-h-[72vh] overflow-y-auto"
-          >
-            {/* Inline Validation / Save Error Alert */}
-            {formError && (
-              <div
-                role="alert"
-                className={`flex items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-medium ${
-                  isDark
-                    ? 'bg-rose-500/10 border-rose-500/30 text-rose-300'
-                    : 'bg-rose-50 border-rose-200 text-rose-700'
-                }`}
-              >
-                <AlertTriangle size={15} className="shrink-0" />
-                <span>{formError}</span>
-              </div>
-            )}
-
-            {/* 1. Title */}
-            <div>
-              <label className={labelClass}>
-                Title <span className="text-rose-500">*</span>
-              </label>
-              <input
-                type="text"
-                value={title}
-                onChange={(e) => {
-                  setTitle(e.target.value);
-                  if (formError) setFormError(null);
-                }}
-                placeholder="e.g., Hometown Visit, House Rent, LESCO Electricity Bill"
-                className={inputClass}
-              />
-            </div>
-
-            {/* 2. Amount */}
-            <div>
-              <label className={labelClass}>
-                Amount (PKR) <span className="text-rose-500">*</span>
-              </label>
-              <input
-                type="number"
-                min="1"
-                value={amount}
-                onChange={(e) => {
-                  setAmount(e.target.value);
-                  if (formError) setFormError(null);
-                }}
-                placeholder="0"
-                className={inputClass}
-              />
-            </div>
-
-            {/* 3. Type (single line even on mobile, horizontally scrollable if needed) */}
-            <div>
-              <label className={labelClass}>Type</label>
-              <div className="flex flex-nowrap gap-2 overflow-x-auto no-scrollbar pb-0.5">
-                {EXPENSE_TYPE_OPTIONS.map((opt) => {
-                  const active = expenseType === opt.value;
-                  return (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      onClick={() => {
-                        setExpenseType(opt.value);
-                        if (opt.value === 'wish_list') {
-                          setPriority('wish_list');
-                          setDueDate('');
-                          setDueDates([]);
-                          if (formError) setFormError(null);
-                        } else {
-                          if (priority === 'wish_list') setPriority('essential');
-                          if (opt.value === 'one_time') setFrequency('one_time');
-                        }
-                      }}
-                      className={`shrink-0 flex-1 min-w-[96px] whitespace-nowrap py-2.5 px-3 rounded-xl text-xs font-semibold border transition cursor-pointer ${
-                        active
-                          ? 'bg-blue-600 border-blue-600 text-white shadow-xs'
-                          : isDark
-                          ? 'bg-slate-800/80 border-slate-700/80 text-slate-300 hover:border-slate-500'
-                          : 'bg-slate-50 border-slate-200 text-slate-700 hover:border-slate-300'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* 4. Category */}
-            <div className="space-y-3">
-              <div>
-                <label className={labelClass}>Category</label>
-                <select
-                  value={category}
-                  onChange={(e) => setCategory(e.target.value)}
-                  className={inputClass}
-                >
-                  {(PAKISTANI_EXPENSE_CATEGORIES || []).map((cat) => (
-                    <option key={cat} value={cat}>
-                      {cat}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {category === 'Other expenses' && (
-                <div>
-                  <label className={labelClass}>Custom Category Name</label>
-                  <input
-                    type="text"
-                    value={customCat}
-                    onChange={(e) => setCustomCat(e.target.value)}
-                    placeholder="Enter custom category"
-                    className={inputClass}
-                  />
-                </div>
-              )}
-
-              <div>
-                <label className={labelClass}>Priority</label>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                  {PRIORITY_OPTIONS.map((opt) => {
-                    const active = priority === opt.value;
-                    return (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        onClick={() => {
-                          setPriority(opt.value);
-                          if (opt.value === 'wish_list') {
-                            setExpenseType('wish_list');
-                            setDueDate('');
-                            setDueDates([]);
-                            if (formError) setFormError(null);
-                          } else if (expenseType === 'wish_list') {
-                            setExpenseType('recurring');
-                          }
-                        }}
-                        className={`flex items-center gap-2 p-2.5 rounded-xl border text-left transition cursor-pointer ${
-                          active
-                            ? isDark
-                              ? 'bg-blue-600/20 border-blue-500 text-white'
-                              : 'bg-blue-50 border-blue-500 text-slate-900'
-                            : isDark
-                            ? 'bg-slate-800/80 border-slate-700/80 text-slate-300 hover:border-slate-500'
-                            : 'bg-slate-50 border-slate-200 text-slate-700 hover:border-slate-300'
-                        }`}
-                      >
-                        <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${opt.dot}`} />
-                        <div className="min-w-0 leading-tight">
-                          <span className="block text-xs font-bold">{opt.label}</span>
-                          <span
-                            className={`block text-[10px] ${
-                              isDark ? 'text-slate-400' : 'text-slate-500'
-                            }`}
-                          >
-                            {opt.hint}
-                          </span>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-
-            {/* 5. Date Picker — Predefined Weeks (1st–4th Week), Exact Date, or No Date */}
-            {frequency !== 'weekly' && (() => {
-              const targetCycle =
-                monthOptions.find(
-                  (mOpt) =>
-                    !omitDate &&
-                    Boolean(dueDate) &&
-                    isDateInBudgetCycle(dueDate, mOpt.startDate, mOpt.endDate)
-                ) || activeMonth;
-
-              const ORDINALS = ['1st Week', '2nd Week', '3rd Week', '4th Week', '5th Week'];
-              const SHORT_M = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-              const weekPresets: { id: string; label: string; sub: string; iso: string }[] = [];
-
-              const cycleEndDay = new Date(
-                targetCycle.endDate.getFullYear(),
-                targetCycle.endDate.getMonth(),
-                targetCycle.endDate.getDate()
-              );
-              let cursor = new Date(
-                targetCycle.startDate.getFullYear(),
-                targetCycle.startDate.getMonth(),
-                targetCycle.startDate.getDate()
-              );
-
-              let idx = 0;
-              while (cursor <= cycleEndDay && idx < 5) {
-                const slotEnd = new Date(cursor.getFullYear(), cursor.getMonth(), cursor.getDate() + 6);
-                const clampedEnd = slotEnd > cycleEndDay ? cycleEndDay : slotEnd;
-                const sameMonth = cursor.getMonth() === clampedEnd.getMonth();
-                const sub =
-                  cursor.getTime() === clampedEnd.getTime()
-                    ? `${cursor.getDate()} ${SHORT_M[cursor.getMonth()]}`
-                    : sameMonth
-                    ? `${cursor.getDate()}–${clampedEnd.getDate()} ${SHORT_M[cursor.getMonth()]}`
-                    : `${cursor.getDate()} ${SHORT_M[cursor.getMonth()]}–${clampedEnd.getDate()} ${SHORT_M[clampedEnd.getMonth()]}`;
-
-                weekPresets.push({
-                  id: `w${idx + 1}`,
-                  label: ORDINALS[idx] || `Week ${idx + 1}`,
-                  sub,
-                  iso: toLocalIso(cursor),
-                });
-
-                cursor = new Date(clampedEnd.getFullYear(), clampedEnd.getMonth(), clampedEnd.getDate() + 1);
-                idx += 1;
+        onSubmit={handleQuickCreateSubmit}
+        monthOptions={monthOptions}
+        initialCycleOffset={activeMonth.offset}
+        saving={saving}
+        currency="Rs"
+        isDark={isDark}
+        initialValues={
+          editingItem
+            ? {
+                title: editingItem.title || '',
+                amount: String(editingItem.expectedAmount || ''),
+                type:
+                  editingItem.expenseType === 'one_time' ||
+                  editingItem.expenseType === 'event_based' ||
+                  editingItem.recurrence === 'one_time'
+                    ? 'One-Time'
+                    : 'Recurring',
+                priority:
+                  editingItem.priority === 'important'
+                    ? 'Important'
+                    : editingItem.priority === 'lifestyle' ||
+                      editingItem.priority === 'wish_list'
+                    ? 'Optional'
+                    : 'Essential',
+                dueOn: resolveCycleDueDate(editingItem, activeMonth) || undefined,
               }
-              const isNoDateActive = !isWishList && (omitDate || !dueDate);
-
-              return (
-                <div
-                  className={`rounded-2xl border p-3.5 space-y-3 ${
-                    isDark
-                      ? 'bg-slate-800/45 border-slate-700/70'
-                      : 'bg-slate-50/90 border-slate-200'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5">
-                      <CalendarDays
-                        size={14}
-                        className={isDark ? 'text-blue-400' : 'text-blue-600'}
-                      />
-                      <span
-                        className={`text-xs font-bold ${
-                          isDark ? 'text-slate-200' : 'text-slate-800'
-                        }`}
-                      >
-                        Due Date
-                      </span>
-                      <span
-                        className={`text-[11px] ${
-                          isDark ? 'text-slate-400' : 'text-slate-500'
-                        }`}
-                      >
-                        (optional)
-                      </span>
-                    </div>
-                    {!isWishList && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setOmitDate(true);
-                          setDueDate('');
-                          setDueDates([]);
-                        }}
-                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition cursor-pointer ${
-                          isNoDateActive
-                            ? isDark
-                              ? 'bg-slate-700 text-white ring-1 ring-slate-500'
-                              : 'bg-slate-800 text-white'
-                            : isDark
-                            ? 'bg-white/5 text-slate-400 hover:text-white'
-                            : 'bg-white text-slate-500 border border-slate-200 hover:text-slate-800'
-                        }`}
-                      >
-                        No Date
-                      </button>
-                    )}
-                  </div>
-
-                  {/* Assign to Current / Next Month Cycle */}
-                  {!isWishList && (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className={`text-[11px] font-medium mr-1 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                        Assign to:
-                      </span>
-                      {monthOptions.map((mOpt) => {
-                        const inThisCycle =
-                          !omitDate &&
-                          Boolean(dueDate) &&
-                          isDateInBudgetCycle(dueDate, mOpt.startDate, mOpt.endDate);
-                        const targetIso = toLocalIso(mOpt.startDate);
-                        return (
-                          <button
-                            key={mOpt.offset}
-                            type="button"
-                            onClick={() => {
-                              setOmitDate(false);
-                              setDueDate(targetIso);
-                              setDueDates([targetIso]);
-                              if (formError) setFormError(null);
-                            }}
-                            className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
-                              inThisCycle
-                                ? 'bg-blue-600 text-white shadow-xs'
-                                : isDark
-                                ? 'bg-slate-900/70 text-slate-300 border border-slate-700 hover:border-blue-500/60'
-                                : 'bg-white text-slate-700 border border-slate-200 hover:border-blue-400'
-                            }`}
-                          >
-                            {mOpt.tag} ({mOpt.name})
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-
-                  {/* Quick Predefined Week Chips */}
-                  {!isWishList && (
-                    <div className={`grid grid-cols-2 gap-2 ${weekPresets.length > 4 ? 'sm:grid-cols-5' : 'sm:grid-cols-4'}`}>
-                      {weekPresets.map((wk) => {
-                        const active = !omitDate && dueDate === wk.iso;
-                        return (
-                          <button
-                            key={wk.id}
-                            type="button"
-                            onClick={() => {
-                              setOmitDate(false);
-                              setDueDate(wk.iso);
-                              if (formError) setFormError(null);
-                              if (frequency !== 'custom') {
-                                setDueDates([wk.iso]);
-                              } else if (!dueDates.includes(wk.iso)) {
-                                setDueDates((prev) => [...prev, wk.iso].sort());
-                              }
-                            }}
-                            className={`flex flex-col items-start rounded-xl border px-2.5 py-2 text-left transition cursor-pointer ${
-                              active
-                                ? 'bg-blue-600 border-blue-600 text-white shadow-xs'
-                                : isDark
-                                ? 'bg-slate-900/70 border-slate-700/80 text-slate-200 hover:border-blue-500/60'
-                                : 'bg-white border-slate-200 text-slate-800 hover:border-blue-400'
-                            }`}
-                          >
-                            <span className="text-xs font-bold leading-tight">{wk.label}</span>
-                            <span
-                              className={`text-[10px] font-medium ${
-                                active
-                                  ? 'text-blue-100'
-                                  : isDark
-                                  ? 'text-slate-400'
-                                  : 'text-slate-500'
-                              }`}
-                            >
-                              {wk.sub}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-
-                  {/* Exact Date Picker */}
-                  <div>
-                    <label
-                      className={`block text-[11px] font-semibold mb-1 ${
-                        isDark ? 'text-slate-400' : 'text-slate-500'
-                      }`}
-                    >
-                      Or pick an exact date
-                    </label>
-                    <input
-                      type="date"
-                      disabled={isWishList}
-                      value={isWishList || omitDate ? '' : dueDate}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setOmitDate(!val);
-                        setDueDate(val);
-                        if (formError) setFormError(null);
-                        if (frequency !== 'custom') {
-                          setDueDates(val ? [val] : []);
-                        } else if (val && !dueDates.includes(val)) {
-                          setDueDates((prev) => [...prev, val].sort());
-                        }
-                      }}
-                      className={`${inputClass} ${
-                        isWishList ? 'opacity-45 cursor-not-allowed' : ''
-                      }`}
-                    />
-                  </div>
-
-                  {isWishList ? (
-                    <p className={`text-[11px] ${isDark ? 'text-blue-400' : 'text-blue-600'}`}>
-                      Disabled for Wish List (always shown every month)
-                    </p>
-                  ) : isNoDateActive ? (
-                    <p className={`text-[11px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                      No date selected — expense will appear at the end of the list.
-                    </p>
-                  ) : null}
-                </div>
-              );
-            })()}
-
-            {/* Collapsible: Frequency (collapsed by default) */}
-            <div
-              className={`rounded-2xl border overflow-hidden ${
-                isDark
-                  ? 'bg-slate-800/40 border-slate-700/70'
-                  : 'bg-slate-50 border-slate-200'
-              }`}
-            >
-              <button
-                type="button"
-                onClick={() => setShowFrequencySection((v) => !v)}
-                className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left cursor-pointer"
-              >
-                <div className="flex items-center gap-2">
-                  <span className={`text-xs font-bold ${isDark ? 'text-slate-200' : 'text-slate-800'}`}>
-                    Frequency
-                  </span>
-                  <span
-                    className={`rounded-full px-2 py-0.5 text-[10px] font-semibold capitalize ${
-                      isDark ? 'bg-white/10 text-slate-300' : 'bg-white text-slate-600 border border-slate-200'
-                    }`}
-                  >
-                    {isWishList ? 'Every month' : frequency.replace('_', '-')}
-                  </span>
-                </div>
-                <ChevronDown
-                  size={15}
-                  className={`transition-transform ${showFrequencySection ? 'rotate-180' : ''} ${
-                    isDark ? 'text-slate-400' : 'text-slate-500'
-                  }`}
-                />
-              </button>
-
-              {showFrequencySection && (
-                <div
-                  className={`border-t px-3.5 py-3 ${
-                    isDark ? 'border-white/10' : 'border-slate-200'
-                  }`}
-                >
-                  <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
-                    {FREQUENCY_OPTIONS.map((opt) => {
-                      const active = !isWishList && frequency === opt.value;
-                      return (
-                        <button
-                          key={opt.value}
-                          type="button"
-                          disabled={isWishList}
-                          onClick={() => {
-                            setFrequency(opt.value);
-                            if (opt.value === 'one_time') {
-                              setExpenseType('one_time');
-                              setDueDates(dueDate ? [dueDate] : []);
-                            } else if (expenseType === 'one_time') {
-                              setExpenseType('recurring');
-                            }
-                            if (opt.value === 'weekly') {
-                              setShowRecurrenceSection(true);
-                              recomputeWeeklyDates(
-                                weeklyDay,
-                                dueDate,
-                                recurrenceInterval,
-                                recurrenceEndDate
-                              );
-                            } else if (opt.value === 'custom') {
-                              setShowRecurrenceSection(true);
-                            }
-                          }}
-                          className={`py-2 px-2 rounded-xl text-xs font-semibold border transition ${
-                            isWishList
-                              ? isDark
-                                ? 'bg-slate-800/35 border-slate-800 text-slate-600 cursor-not-allowed'
-                                : 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
-                              : active
-                              ? 'bg-blue-600 border-blue-600 text-white shadow-xs cursor-pointer'
-                              : isDark
-                              ? 'bg-slate-800/80 border-slate-700/80 text-slate-300 hover:border-slate-500 cursor-pointer'
-                              : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300 cursor-pointer'
-                          }`}
-                        >
-                          {opt.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  {isWishList && (
-                    <p className={`mt-1.5 text-[11px] ${isDark ? 'text-blue-400' : 'text-blue-600'}`}>
-                      Wish List items are global and display every month automatically.
-                    </p>
-                  )}
-                </div>
-              )}
-            </div>
-
-            {/* Collapsible: Recurrence on (collapsed by default) */}
-            {!isWishList && frequency !== 'one_time' && (
-              <div
-                className={`rounded-2xl border overflow-hidden ${
-                  isDark
-                    ? 'bg-slate-800/40 border-slate-700/70'
-                    : 'bg-slate-50 border-slate-200'
-                }`}
-              >
-                <button
-                  type="button"
-                  onClick={() => setShowRecurrenceSection((v) => !v)}
-                  className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left cursor-pointer"
-                >
-                  <div className="flex items-center gap-2">
-                    <span className={`text-xs font-bold ${isDark ? 'text-slate-200' : 'text-slate-800'}`}>
-                      Recurrence on
-                    </span>
-                    <span
-                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold capitalize ${
-                        isDark ? 'bg-white/10 text-slate-300' : 'bg-white text-slate-600 border border-slate-200'
-                      }`}
-                    >
-                      {frequency === 'weekly'
-                        ? `Every ${WEEKDAY_OPTIONS[weeklyDay]?.label ?? 'Week'}`
-                        : `${frequency} schedule`}
-                    </span>
-                  </div>
-                  <ChevronDown
-                    size={15}
-                    className={`transition-transform ${showRecurrenceSection ? 'rotate-180' : ''} ${
-                      isDark ? 'text-slate-400' : 'text-slate-500'
-                    }`}
-                  />
-                </button>
-
-                {showRecurrenceSection && (
-                  <div
-                    className={`border-t px-3.5 py-3 space-y-3.5 ${
-                      isDark ? 'border-white/10' : 'border-slate-200'
-                    }`}
-                  >
-                    {frequency === 'weekly' ? (
-                      /* Weekly: ONLY show "At what day" with all 7 weekdays + calculated dates */
-                      <div className="space-y-3">
-                        <div>
-                          <label className={labelClass}>At what day</label>
-                          <select
-                            value={weeklyDay}
-                            onChange={(e) => {
-                              const dayNum = Number(e.target.value);
-                              setWeeklyDay(dayNum);
-                              recomputeWeeklyDates(dayNum, '', 1, '');
-                            }}
-                            className={inputClass}
-                          >
-                            {WEEKDAY_OPTIONS.map((d) => (
-                              <option key={d.value} value={d.value}>
-                                {d.label}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-
-                        <div>
-                          <span className={labelClass}>
-                            Dates in {activeMonth.label} ({dueDates.length})
-                          </span>
-                          {dueDates.length === 0 ? (
-                            <p className={`text-xs ${isDark ? 'text-amber-400' : 'text-amber-700'}`}>
-                              No remaining {WEEKDAY_OPTIONS[weeklyDay]?.label}s in {activeMonth.label}.
-                            </p>
-                          ) : (
-                            <div className="flex flex-wrap gap-1.5">
-                              {dueDates.map((dIso) => (
-                                <span
-                                  key={dIso}
-                                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold tabular-nums ${
-                                    isDark
-                                      ? 'bg-blue-500/20 text-blue-200 border border-blue-500/30'
-                                      : 'bg-blue-50 text-blue-700 border border-blue-200'
-                                  }`}
-                                >
-                                  <CalendarDays size={11} />
-                                  {formatShortDate(dIso)}
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setDueDates((prev) => prev.filter((x) => x !== dIso))
-                                    }
-                                    aria-label={`Remove ${dIso}`}
-                                    className="ml-0.5 hover:text-rose-400 cursor-pointer"
-                                  >
-                                    <X size={11} />
-                                  </button>
-                                </span>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    ) : (
-                      <>
-                        {/* Custom: Add multiple custom dates */}
-                        {frequency === 'custom' && !omitDate && (
-                          <div className="space-y-2.5">
-                            <label className={labelClass}>Add Multiple Dates</label>
-                            <div className="flex gap-2">
-                              <input
-                                type="date"
-                                value={customDateDraft}
-                                onChange={(e) => setCustomDateDraft(e.target.value)}
-                                className={inputClass}
-                              />
-                              <button
-                                type="button"
-                                disabled={!customDateDraft}
-                                onClick={() => {
-                                  if (!customDateDraft) return;
-                                  setDueDates((prev) =>
-                                    prev.includes(customDateDraft)
-                                      ? prev
-                                      : [...prev, customDateDraft].sort()
-                                  );
-                                  if (!dueDate) setDueDate(customDateDraft);
-                                  setCustomDateDraft('');
-                                }}
-                                className="shrink-0 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-40 px-4 text-xs font-bold text-white cursor-pointer"
-                              >
-                                + Add Date
-                              </button>
-                            </div>
-                            {dueDates.length > 0 && (
-                              <div className="flex flex-wrap gap-1.5">
-                                {dueDates.map((dIso) => (
-                                  <span
-                                    key={dIso}
-                                    className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold tabular-nums ${
-                                      isDark
-                                        ? 'bg-blue-500/20 text-blue-200 border border-blue-500/30'
-                                        : 'bg-blue-50 text-blue-700 border border-blue-200'
-                                    }`}
-                                  >
-                                    <CalendarDays size={11} />
-                                    {formatShortDate(dIso)}
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setDueDates((prev) => prev.filter((x) => x !== dIso))
-                                      }
-                                      aria-label={`Remove ${dIso}`}
-                                      className="ml-0.5 hover:text-rose-400 cursor-pointer"
-                                    >
-                                      <X size={11} />
-                                    </button>
-                                  </span>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                        )}
-
-                        {/* Interval & Optional End Date */}
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                          <div>
-                            <label className={labelClass}>
-                              Repeat Interval (every N{' '}
-                              {frequency === 'daily' ? 'days' : 'months'})
-                            </label>
-                            <input
-                              type="number"
-                              min="1"
-                              max="30"
-                              value={recurrenceInterval}
-                              onChange={(e) => {
-                                setRecurrenceInterval(Math.max(1, Number(e.target.value) || 1));
-                              }}
-                              className={inputClass}
-                            />
-                          </div>
-                          <div>
-                            <label className={labelClass}>End Date (Optional)</label>
-                            <input
-                              type="date"
-                              value={recurrenceEndDate}
-                              onChange={(e) => setRecurrenceEndDate(e.target.value)}
-                              className={inputClass}
-                            />
-                          </div>
-                        </div>
-                      </>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Collapsible: Notes (collapsed by default) */}
-            <div
-              className={`rounded-2xl border overflow-hidden ${
-                isDark
-                  ? 'bg-slate-800/40 border-slate-700/70'
-                  : 'bg-slate-50 border-slate-200'
-              }`}
-            >
-              <button
-                type="button"
-                onClick={() => setShowNotesSection((v) => !v)}
-                className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left cursor-pointer"
-              >
-                <div className="flex items-center gap-2">
-                  <span className={`text-xs font-bold ${isDark ? 'text-slate-200' : 'text-slate-800'}`}>
-                    Notes
-                  </span>
-                  <span className={`text-[11px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                    {notes.trim() ? 'Added' : 'Optional'}
-                  </span>
-                </div>
-                <ChevronDown
-                  size={15}
-                  className={`transition-transform ${showNotesSection ? 'rotate-180' : ''} ${
-                    isDark ? 'text-slate-400' : 'text-slate-500'
-                  }`}
-                />
-              </button>
-
-              {showNotesSection && (
-                <div
-                  className={`border-t px-3.5 py-3 ${
-                    isDark ? 'border-white/10' : 'border-slate-200'
-                  }`}
-                >
-                  <input
-                    type="text"
-                    value={notes}
-                    onChange={(e) => setNotes(e.target.value)}
-                    placeholder="Consumer number, bill details, etc."
-                    className={inputClass}
-                  />
-                </div>
-              )}
-            </div>
-          </DialogContent>
-
-          <DialogActions
-            sx={{ py: 2, px: { xs: 2.5, sm: 3 } }}
-            className={`border-t flex justify-end gap-2 ${
-              isDark ? 'border-white/10' : 'border-slate-200'
-            }`}
-          >
-            <Button
-              onClick={() => {
-                resetForm();
-                setOpenAddModal(false);
-              }}
-              disabled={saving}
-              sx={{ color: isDark ? '#a3a3a3' : '#64748b', textTransform: 'none', fontWeight: 600 }}
-            >
-              Cancel
-            </Button>
-            <Button
-              type="submit"
-              disabled={saving}
-              variant="contained"
-              sx={{
-                backgroundColor: '#2563eb',
-                '&:hover': { backgroundColor: '#1d4ed8' },
-                textTransform: 'none',
-                fontWeight: 700,
-                borderRadius: 2.5,
-                px: 3,
-              }}
-            >
-              {saving ? 'Saving…' : editingItem ? 'Update Expense' : 'Save Expense'}
-            </Button>
-          </DialogActions>
-        </form>
-      </Dialog>
+            : null
+        }
+      />
 
       {/* ── Pay Expense Modal ──────────────────────────────────── */}
       {payingItem && (() => {
@@ -3420,6 +2863,8 @@ export default function ExpensesPage() {
           !payAmount ||
           numPayAmt <= 0 ||
           isLockedSelection ||
+          walletExceeds ||
+          envelopeExceeds ||
           (payWalletEnvelopes.length > 0 && !selectedPayEnvelope);
 
         return (
@@ -3474,125 +2919,208 @@ export default function ExpensesPage() {
               </DialogTitle>
 
               <DialogContent
-                sx={{ pt: '20px !important', pb: 2.5 }}
-                className="flex flex-col gap-3.5 text-xs"
+                sx={{ pt: '16px !important', pb: 2.5 }}
+                className="flex flex-col gap-3.5 text-sm"
               >
+                {(() => {
+                  const totalExp = Number(payingItem.expectedAmount) || 0;
+                  const cycleState = getCyclePaymentState(
+                    payingItem,
+                    activeCycleKey,
+                    activeMonth.offset === 0
+                  );
+                  const alreadyPaid = cycleState.actualPaidAmount;
+                  const remBefore = Math.max(0, totalExp - alreadyPaid);
+                  const remAfter = Math.max(0, remBefore - numPayAmt);
+
+                  return (
+                    <>
+                      {/* Two Tabs: Full Pay / Partially Pay */}
+                      <div
+                        className={`grid grid-cols-2 gap-1.5 rounded-xl p-1 ${
+                          isDark ? 'bg-slate-800/80' : 'bg-slate-100'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPayMode('full');
+                            setPayAmount(String(remBefore));
+                          }}
+                          className={`rounded-lg py-2 text-xs sm:text-sm font-bold transition cursor-pointer ${
+                            payMode === 'full'
+                              ? isDark
+                                ? 'bg-emerald-500 text-slate-950 shadow-xs'
+                                : 'bg-white text-slate-900 shadow-xs'
+                              : isDark
+                              ? 'text-slate-300 hover:text-white'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          Full Pay
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPayMode('partial');
+                            if (!payAmount || Number(payAmount) >= remBefore) {
+                              const half = Math.max(1, Math.round(remBefore / 2));
+                              setPayAmount(String(half));
+                            }
+                          }}
+                          className={`rounded-lg py-2 text-xs sm:text-sm font-bold transition cursor-pointer ${
+                            payMode === 'partial'
+                              ? isDark
+                                ? 'bg-amber-500 text-slate-950 shadow-xs'
+                                : 'bg-white text-slate-900 shadow-xs'
+                              : isDark
+                              ? 'text-slate-300 hover:text-white'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          Partially Pay
+                        </button>
+                      </div>
+
+                      {payMode === 'full' ? (
+                        /* Full Pay: clean, fixed large amount display */
+                        <div
+                          className={`rounded-2xl border px-4 py-3.5 text-center ${
+                            isDark
+                              ? 'bg-emerald-500/10 border-emerald-500/25'
+                              : 'bg-emerald-50/80 border-emerald-200'
+                          }`}
+                        >
+                          <p
+                            className={`text-xs font-medium ${
+                              isDark ? 'text-emerald-300/80' : 'text-emerald-700'
+                            }`}
+                          >
+                            {alreadyPaid > 0 ? 'Remaining Balance (Full Pay)' : 'Amount to Pay'}
+                          </p>
+                          <p
+                            className={`mt-1 text-2xl sm:text-3xl font-extrabold tracking-tight tabular-nums ${
+                              isDark ? 'text-white' : 'text-slate-900'
+                            }`}
+                          >
+                            {formatRs(remBefore)}
+                          </p>
+                        </div>
+                      ) : (
+                        /* Partially Pay: compact split summary + custom input */
+                        <div
+                          className={`rounded-2xl border p-3.5 space-y-3 ${
+                            isDark
+                              ? 'bg-slate-900/70 border-white/10'
+                              : 'bg-slate-50 border-slate-200'
+                          }`}
+                        >
+                          <div className="grid grid-cols-3 gap-2 text-center">
+                            <div>
+                              <p className={`text-[11px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                                Total
+                              </p>
+                              <p className="text-sm font-bold tabular-nums">{formatRs(totalExp)}</p>
+                            </div>
+                            <div>
+                              <p className={`text-[11px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                                Paid
+                              </p>
+                              <p className="text-sm font-bold tabular-nums text-emerald-500">
+                                {formatRs(alreadyPaid)}
+                              </p>
+                            </div>
+                            <div>
+                              <p className={`text-[11px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                                Left
+                              </p>
+                              <p className="text-sm font-bold tabular-nums text-amber-500">
+                                {formatRs(remBefore)}
+                              </p>
+                            </div>
+                          </div>
+
+                          <div>
+                            <label className="block text-xs font-semibold mb-1">
+                              Custom Amount (PKR)
+                            </label>
+                            <input
+                              type="number"
+                              required
+                              min="1"
+                              max={Math.max(1, remBefore)}
+                              value={payAmount}
+                              onChange={(e) => setPayAmount(e.target.value)}
+                              className={`${inputClass} text-base font-extrabold`}
+                            />
+                          </div>
+
+                          {remBefore > 0 && (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {[
+                                { label: '¼', val: Math.round(totalExp / 4) },
+                                { label: '½', val: Math.round(totalExp / 2) },
+                              ]
+                                .filter((q) => q.val > 0 && q.val < remBefore)
+                                .map((q) => (
+                                  <button
+                                    key={q.label}
+                                    type="button"
+                                    onClick={() => setPayAmount(String(q.val))}
+                                    className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition cursor-pointer ${
+                                      Number(payAmount) === q.val
+                                        ? 'bg-amber-500 text-black'
+                                        : isDark
+                                        ? 'bg-white/10 text-slate-200 hover:bg-white/15'
+                                        : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
+                                    }`}
+                                  >
+                                    {q.label} ({formatRs(q.val)})
+                                  </button>
+                                ))}
+                              {numPayAmt > 0 && (
+                                <span
+                                  className={`ml-auto text-xs font-medium ${
+                                    isDark ? 'text-slate-300' : 'text-slate-600'
+                                  }`}
+                                >
+                                  Left after:{' '}
+                                  <strong className={remAfter === 0 ? 'text-emerald-400' : 'text-amber-400'}>
+                                    {formatRs(remAfter)}
+                                  </strong>
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
+
                 {/* Auto-matched Envelope Notice */}
                 {autoMatchedEnvelopeInfo &&
                   autoMatchedEnvelopeInfo.walletKey === payWalletKey &&
                   autoMatchedEnvelopeInfo.envelopeId === payEnvelopeId && (
                     <div
-                      className={`flex items-start gap-2 rounded-xl border px-3 py-2.5 text-[11px] font-medium ${
+                      className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-medium ${
                         isDark
                           ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
                           : 'bg-emerald-50 border-emerald-200 text-emerald-700'
                       }`}
                     >
-                      <Sparkles size={14} className="shrink-0 mt-0.5" />
+                      <Sparkles size={14} className="shrink-0" />
                       <span>
-                        Auto-selected envelope <strong>{autoMatchedEnvelopeInfo.envelopeName}</strong>{' '}
-                        in <strong>{autoMatchedEnvelopeInfo.walletName}</strong> matching this expense.
+                        Matched <strong>{autoMatchedEnvelopeInfo.envelopeName}</strong> in{' '}
+                        <strong>{autoMatchedEnvelopeInfo.walletName}</strong>
                       </span>
                     </div>
                   )}
 
-                {/* Expense Progress Summary (Total / Paid / Remaining) */}
-                {(() => {
-                  const totalExp = Number(payingItem.expectedAmount) || 0;
-                  const alreadyPaid = Number(payingItem.actualPaidAmount) || 0;
-                  const remBefore = Math.max(0, totalExp - alreadyPaid);
-                  const remAfter = Math.max(0, remBefore - numPayAmt);
-
-                  return (
-                    <div
-                      className={`rounded-xl border p-3 space-y-2 ${
-                        isDark
-                          ? 'bg-slate-900/70 border-white/10'
-                          : 'bg-slate-50 border-slate-200'
-                      }`}
-                    >
-                      <div className="grid grid-cols-3 gap-2 text-center">
-                        <div>
-                          <p className={`text-[10px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                            Total
-                          </p>
-                          <p className="font-bold tabular-nums">{formatRs(totalExp)}</p>
-                        </div>
-                        <div>
-                          <p className={`text-[10px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                            Paid so far
-                          </p>
-                          <p className="font-bold tabular-nums text-emerald-500">
-                            {formatRs(alreadyPaid)}
-                          </p>
-                        </div>
-                        <div>
-                          <p className={`text-[10px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                            Remaining
-                          </p>
-                          <p className="font-bold tabular-nums text-amber-500">
-                            {formatRs(remBefore)}
-                          </p>
-                        </div>
-                      </div>
-
-                      {remBefore > 0 && (
-                        <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-white/10">
-                          <span className={`text-[10px] mr-0.5 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                            Quick split:
-                          </span>
-                          {[
-                            { label: '¼', val: Math.round(totalExp / 4) },
-                            { label: '½', val: Math.round(totalExp / 2) },
-                            { label: 'Full remaining', val: Math.round(remBefore) },
-                          ]
-                            .filter((q) => q.val > 0 && q.val <= remBefore)
-                            .map((q) => (
-                              <button
-                                key={q.label}
-                                type="button"
-                                onClick={() => setPayAmount(String(q.val))}
-                                className={`rounded-lg px-2 py-1 text-[11px] font-semibold transition cursor-pointer ${
-                                  Number(payAmount) === q.val
-                                    ? 'bg-amber-500 text-black'
-                                    : isDark
-                                    ? 'bg-white/10 text-slate-200 hover:bg-white/15'
-                                    : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
-                                }`}
-                              >
-                                {q.label} ({formatRs(q.val)})
-                              </button>
-                            ))}
-                        </div>
-                      )}
-
-                      {numPayAmt > 0 && (
-                        <p className={`text-[11px] font-medium ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
-                          After this payment:{' '}
-                          <strong className={remAfter === 0 ? 'text-emerald-400' : 'text-amber-400'}>
-                            {remAfter === 0 ? 'Fully Paid' : `${formatRs(remAfter)} remaining`}
-                          </strong>
-                        </p>
-                      )}
-                    </div>
-                  );
-                })()}
-
                 <div>
-                  <label className={labelClass}>Custom Payment Amount (PKR)</label>
-                  <input
-                    type="number"
-                    required
-                    min="1"
-                    max={Math.max(1, (payingItem.expectedAmount || 0) - (payingItem.actualPaidAmount || 0))}
-                    value={payAmount}
-                    onChange={(e) => setPayAmount(e.target.value)}
-                    className={`${inputClass} font-bold`}
-                  />
-                </div>
-
-                <div>
-                  <label className={labelClass}>Deduct From Wallet *</label>
+                  <label className="block text-xs font-semibold mb-1.5">
+                    Deduct From Wallet *
+                  </label>
                   <select
                     required
                     value={payWalletKey}
@@ -3601,7 +3129,7 @@ export default function ExpensesPage() {
                       setPayWalletKey(nextKey);
                       setPayEnvelopeId('');
                     }}
-                    className={inputClass}
+                    className={`${inputClass} text-sm font-semibold`}
                   >
                     {walletOptions.map((w) => (
                       <option key={w.key} value={w.key}>

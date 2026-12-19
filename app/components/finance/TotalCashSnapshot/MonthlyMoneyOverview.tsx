@@ -1,7 +1,6 @@
 'use client';
 
 import React from 'react';
-import Link from 'next/link';
 import { ChevronRight } from 'lucide-react';
 
 export interface MonthlyMoneyOverviewData {
@@ -30,12 +29,11 @@ interface MonthlyMoneyOverviewProps {
 export default function MonthlyMoneyOverview({
   data = EMPTY_DATA,
   balancesVisible = true,
-  incomeHref = '/finance/income-sources',
   onPayBackClick,
   onGetBackClick,
   isDark = true,
 }: MonthlyMoneyOverviewProps) {
-  const { income, liabilities, receivables } = data;
+  const { liabilities, receivables } = data;
   const displayRs = (n: number) => (balancesVisible ? formatRs(n) : 'Rs. •••••');
 
   const segmentClass = `w-full rounded-3xl border p-4 sm:p-5 transition-colors ${
@@ -46,46 +44,6 @@ export default function MonthlyMoneyOverview({
 
   return (
     <div className="flex flex-col gap-3.5 w-full">
-      {/* Segment: Total Monthly Income */}
-      <div className={segmentClass}>
-        <Link
-          href={incomeHref}
-          className="group flex items-center justify-between gap-2"
-        >
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <p className={`text-xs sm:text-sm font-medium ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                Total income
-              </p>
-              <span
-                dir="rtl"
-                className={`text-sm sm:text-base font-semibold ${
-                  isDark ? 'text-slate-200' : 'text-slate-700'
-                }`}
-              >
-                آمدنی
-              </span>
-            </div>
-            <h2
-              className={`mt-1 text-2xl sm:text-3xl font-extrabold tracking-tight tabular-nums ${
-                isDark ? 'text-white' : 'text-slate-900'
-              }`}
-            >
-              {displayRs(income)}
-            </h2>
-          </div>
-          <span
-            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors ${
-              isDark
-                ? 'bg-white/5 text-slate-400 group-hover:bg-green-500/15 group-hover:text-green-400'
-                : 'bg-slate-100 text-slate-500 group-hover:bg-green-50 group-hover:text-green-600'
-            }`}
-          >
-            <ChevronRight size={18} />
-          </span>
-        </Link>
-      </div>
-
       {/* Segment: Loans (Distinguished section with To Pay back & To get back on separate lines) */}
       <div className={segmentClass}>
         <div className="flex items-center justify-between mb-3">

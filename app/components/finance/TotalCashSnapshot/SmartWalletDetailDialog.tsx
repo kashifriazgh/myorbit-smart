@@ -4,7 +4,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { AnimatePresence, motion } from 'framer-motion';
 import { ArrowUpRight, Check, Download, History, Lock, Plus, Trash2, Unlock, X } from 'lucide-react';
-import { collection, getDocs, query, Timestamp, where } from 'firebase/firestore';
+import { collection, doc, getDocs, query, serverTimestamp, Timestamp, updateDoc, where } from 'firebase/firestore';
 import { db } from '@/app/lib/firebase';
 import { useAuth } from '@/app/lib/context/userContext';
 import type {
@@ -114,13 +114,15 @@ interface SmartWalletDetailDialogProps {
       fundState?: FundOwnershipState;
       allocationLabel?: string;
       amanatOwnerName?: string;
+      envelopeId?: string;
+      envelopeName?: string;
     }
   ) => Promise<void>;
   onSpendMoney: (
     wallet: WalletItem,
     amount: number,
     note?: string,
-    opts?: { isAdjustment?: boolean }
+    opts?: { isAdjustment?: boolean; envelopeId?: string; envelopeName?: string }
   ) => Promise<void>;
   onTransfer: (wallet: WalletItem) => void;
   onToggleLock: (walletId: string, currentLock: boolean) => Promise<void>;
@@ -291,9 +293,15 @@ export default function SmartWalletDetailDialog({
   const [quickNote, setQuickNote] = useState('');
   const [quickFundState, setQuickFundState] = useState<FundOwnershipState>('spendable');
   const [quickAmanatOwner, setQuickAmanatOwner] = useState('');
+  const [quickEnvelopeId, setQuickEnvelopeId] = useState<string>('default');
   const [quickIsAdjustment, setQuickIsAdjustment] = useState(false);
   const [quickError, setQuickError] = useState('');
   const [quickSaving, setQuickSaving] = useState(false);
+
+  // One-tap loan settle confirmation state
+  const [confirmingLoanId, setConfirmingLoanId] = useState<string | null>(null);
+  const [settlingLoanId, setSettlingLoanId] = useState<string | null>(null);
+  const [loanSettleError, setLoanSettleError] = useState('');
 
   // Wallet-specific Transaction History state
   const [showHistory, setShowHistory] = useState(false);
@@ -486,8 +494,11 @@ export default function SmartWalletDetailDialog({
     setQuickNote('');
     setQuickFundState('spendable');
     setQuickAmanatOwner('');
+    setQuickEnvelopeId('default');
     setQuickIsAdjustment(false);
     setQuickError('');
+    setConfirmingLoanId(null);
+    setLoanSettleError('');
     setShowHistory(false);
     setWalletTxns([]);
     setShowDeleteFlow(false);
@@ -883,8 +894,17 @@ export default function SmartWalletDetailDialog({
     setQuickAmount('');
     setQuickNote('');
     setQuickIsAdjustment(false);
+    const preferredEnv =
+      next === 'spend'
+        ? items.find((it) => it.fundState === 'spendable' && it.balance > 0) ||
+          items.find((it) => it.balance > 0) ||
+          items[0]
+        : items[0];
+    setQuickEnvelopeId(preferredEnv?.id || 'default');
     setQuickAction((cur) => (cur === next ? null : next));
   };
+
+  const selectedQuickEnv = items.find((it) => it.id === quickEnvelopeId) || defaultEnvelope;
 
   const handleQuickTransactionSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -899,13 +919,24 @@ export default function SmartWalletDetailDialog({
       return;
     }
 
+    const useMultiEnvelope = items.length > 1;
+    const resolvedEnvId = useMultiEnvelope
+      ? selectedQuickEnv.isDefault
+        ? `default_${wallet.id}`
+        : selectedQuickEnv.id
+      : undefined;
+    const resolvedEnvName = useMultiEnvelope ? selectedQuickEnv.name : undefined;
+
     if (quickAction === 'spend') {
       if (wallet.isLocked) {
         setQuickError('This wallet is locked. Unlock it before spending.');
         return;
       }
-      if (num > walletBalance) {
-        setQuickError(`Insufficient balance. Maximum available is ${formatRs(walletBalance)}.`);
+      const maxAvailable = useMultiEnvelope ? selectedQuickEnv.balance : walletBalance;
+      if (num > maxAvailable) {
+        setQuickError(
+          `Insufficient balance${useMultiEnvelope ? ` in ${selectedQuickEnv.name}` : ''}. Maximum available is ${formatRs(maxAvailable)}.`
+        );
         return;
       }
     }
@@ -919,15 +950,22 @@ export default function SmartWalletDetailDialog({
           allocationLabel: cleanNote,
           amanatOwnerName:
             quickFundState === 'amanat' ? quickAmanatOwner.trim() || 'Amanat' : undefined,
+          envelopeId: resolvedEnvId,
+          envelopeName: resolvedEnvName,
         });
       } else {
-        await onSpendMoney(wallet, num, cleanNote, { isAdjustment: quickIsAdjustment });
+        await onSpendMoney(wallet, num, cleanNote, {
+          isAdjustment: quickIsAdjustment,
+          envelopeId: resolvedEnvId,
+          envelopeName: resolvedEnvName,
+        });
       }
       setQuickAction(null);
       setQuickAmount('');
       setQuickNote('');
       setQuickFundState('spendable');
       setQuickAmanatOwner('');
+      setQuickEnvelopeId('default');
       setQuickIsAdjustment(false);
       setQuickError('');
       setTxnRefreshKey((k) => k + 1);
@@ -939,6 +977,85 @@ export default function SmartWalletDetailDialog({
       );
     } finally {
       setQuickSaving(false);
+    }
+  };
+
+  const handleSettleWalletLoan = async (loan: LoanRecord, isOutFromHere: boolean) => {
+    if (!loan.id || settlingLoanId) return;
+    const rem = Math.max(0, (loan.amount || 0) - (loan.paidAmount || 0));
+    if (rem <= 0) return;
+    setLoanSettleError('');
+
+    if (!isOutFromHere) {
+      if (wallet.isLocked) {
+        setLoanSettleError('This wallet is locked. Unlock it before paying back.');
+        return;
+      }
+      if (rem > walletBalance) {
+        setLoanSettleError(`Insufficient balance in ${wallet.name} (Available: ${formatRs(walletBalance)}).`);
+        return;
+      }
+    }
+
+    const targetEnvName = isOutFromHere ? loan.fromEnvelopeName : loan.toEnvelopeName;
+    const rawEnvId = isOutFromHere ? loan.fromEnvelopeId : loan.toEnvelopeId;
+    const matchedEnv =
+      (rawEnvId &&
+        items.find(
+          (it) => it.id === rawEnvId || (it.isDefault && rawEnvId === `default_${wallet.id}`)
+        )) ||
+      (targetEnvName &&
+        items.find((it) => it.name.toLowerCase() === targetEnvName.toLowerCase())) ||
+      null;
+
+    const resolvedEnvId = matchedEnv
+      ? matchedEnv.isDefault
+        ? `default_${wallet.id}`
+        : matchedEnv.id
+      : undefined;
+    const resolvedEnvName = matchedEnv?.name || targetEnvName || undefined;
+
+    setSettlingLoanId(loan.id);
+    try {
+      if (isOutFromHere) {
+        await onAddMoney(
+          wallet,
+          rem,
+          `Loan returned by ${loan.counterparty || 'Borrower'}`,
+          {
+            fundState: matchedEnv?.fundState || defaultFundState || 'spendable',
+            allocationLabel: resolvedEnvName,
+            envelopeId: resolvedEnvId,
+            envelopeName: resolvedEnvName,
+          }
+        );
+      } else {
+        await onSpendMoney(
+          wallet,
+          rem,
+          `Loan repaid to ${loan.counterparty || 'Lender'}`,
+          {
+            envelopeId: resolvedEnvId,
+            envelopeName: resolvedEnvName,
+          }
+        );
+      }
+
+      await updateDoc(doc(db, 'loans', loan.id), {
+        paidAmount: loan.amount,
+        isSettled: true,
+        settledAt: serverTimestamp(),
+      });
+
+      setWalletLoans((prev) => prev.filter((item) => item.id !== loan.id));
+      setConfirmingLoanId(null);
+      setTxnRefreshKey((k) => k + 1);
+    } catch (err) {
+      setLoanSettleError(
+        err instanceof Error && err.message ? err.message : 'Failed to settle loan.'
+      );
+    } finally {
+      setSettlingLoanId(null);
     }
   };
 
@@ -1307,6 +1424,43 @@ export default function SmartWalletDetailDialog({
                   </>
                 )}
 
+                {/* Envelope Selector (when wallet has more than 1 envelope) */}
+                {items.length > 1 && (
+                  <div className="space-y-1.5">
+                    <p className={`text-[11px] font-semibold ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
+                      {quickAction === 'add' ? 'Add into Envelope' : 'Deduct from Envelope'}
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {items.map((env) => {
+                        const selected = env.id === selectedQuickEnv.id;
+                        return (
+                          <button
+                            key={env.id}
+                            type="button"
+                            onClick={() => {
+                              setQuickEnvelopeId(env.id);
+                              if (quickError) setQuickError('');
+                            }}
+                            className={`inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                              selected
+                                ? isDark
+                                  ? 'bg-white text-slate-900'
+                                  : 'bg-slate-900 text-white'
+                                : isDark
+                                ? 'bg-white/10 text-slate-200 hover:bg-white/15'
+                                : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
+                            }`}
+                          >
+                            <span className={`h-2 w-2 rounded-full ${env.color}`} />
+                            <span>{env.name}</span>
+                            <span className="opacity-75 tabular-nums">({formatRs(env.balance)})</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 {/* Optional Notes Input */}
                 <input
                   type="text"
@@ -1417,7 +1571,7 @@ export default function SmartWalletDetailDialog({
                 <ArrowUpRight size={12} />
               </Link>
             </div>
-            <ul className="space-y-1.5">
+            <ul className="space-y-2">
               {walletLoans.map((l) => {
                 const rem = Math.max(0, (l.amount || 0) - (l.paidAmount || 0));
                 const isOutFromHere =
@@ -1425,32 +1579,112 @@ export default function SmartWalletDetailDialog({
                   (!l.fromSourceKey && l.fromSource === wallet.id) ||
                   (wallet.bankName && l.fromSourceName === `Bank (${wallet.bankName})`) ||
                   (wallet.customName && l.fromSourceName === `Wallet (${wallet.customName})`);
+                const envHint = isOutFromHere ? l.fromEnvelopeName : l.toEnvelopeName;
+                const isConfirming = confirmingLoanId === l.id;
+                const isSettling = settlingLoanId === l.id;
+
                 return (
                   <li
                     key={l.id}
-                    className={`flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs ${
+                    className={`rounded-xl px-3 py-2 text-xs space-y-2 ${
                       isDark ? 'bg-[#1f2430]/80 text-slate-200' : 'bg-white text-slate-800 border border-amber-200/70'
                     }`}
                   >
-                    <div className="min-w-0 leading-tight">
-                      <p className="truncate font-semibold">
-                        {isOutFromHere
-                          ? `Transferred out as loan → ${l.toSourceName || l.counterparty}`
-                          : `Received as loan ← ${l.fromSourceName || l.counterparty}`}
-                      </p>
-                      <p className={`mt-0.5 truncate text-[10px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                        {isOutFromHere
-                          ? l.fromEnvelopeName
-                            ? `From envelope: ${l.fromEnvelopeName}${l.fromEnvelopeOwner ? ` (${l.fromEnvelopeOwner})` : ''}`
-                            : 'Will return to this wallet on settlement'
-                          : l.toEnvelopeName
-                          ? `Into envelope: ${l.toEnvelopeName}`
-                          : 'Active loan balance'}
-                      </p>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0 leading-tight">
+                        <p className="truncate font-semibold">
+                          {isOutFromHere
+                            ? `Transferred out as loan → ${l.toSourceName || l.counterparty}`
+                            : `Received as loan ← ${l.fromSourceName || l.counterparty}`}
+                        </p>
+                        <p className={`mt-0.5 truncate text-[10px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                          {isOutFromHere
+                            ? l.fromEnvelopeName
+                              ? `From envelope: ${l.fromEnvelopeName}${l.fromEnvelopeOwner ? ` (${l.fromEnvelopeOwner})` : ''}`
+                              : 'Will return to this wallet on settlement'
+                            : l.toEnvelopeName
+                            ? `Into envelope: ${l.toEnvelopeName}`
+                            : 'Active loan balance'}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className={`font-bold tabular-nums ${isDark ? 'text-amber-300' : 'text-amber-700'}`}>
+                          {formatRs(rem)}
+                        </span>
+                        {!isConfirming && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setLoanSettleError('');
+                              setConfirmingLoanId(l.id || null);
+                            }}
+                            className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition active:scale-95 cursor-pointer ${
+                              isOutFromHere
+                                ? 'bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500/30'
+                                : 'bg-rose-500/20 text-rose-400 hover:bg-rose-500/30'
+                            }`}
+                          >
+                            {isOutFromHere ? 'Returned' : 'Pay'}
+                          </button>
+                        )}
+                      </div>
                     </div>
-                    <span className={`shrink-0 font-bold tabular-nums ${isDark ? 'text-amber-300' : 'text-amber-700'}`}>
-                      {formatRs(rem)}
-                    </span>
+
+                    {isConfirming && (
+                      <div
+                        className={`rounded-lg border p-2.5 space-y-2 ${
+                          isDark
+                            ? 'border-amber-500/30 bg-amber-500/10'
+                            : 'border-amber-200 bg-amber-50'
+                        }`}
+                      >
+                        <p className={`text-[11px] leading-snug ${isDark ? 'text-amber-200' : 'text-amber-900'}`}>
+                          {isOutFromHere ? (
+                            <>
+                              This will <strong>add {formatRs(rem)}</strong> to{' '}
+                              <strong>{wallet.name}</strong>
+                              {envHint ? ` (${envHint})` : ''} and mark this loan as settled.
+                            </>
+                          ) : (
+                            <>
+                              This will <strong>deduct {formatRs(rem)}</strong> from{' '}
+                              <strong>{wallet.name}</strong>
+                              {envHint ? ` (${envHint})` : ''} and mark this loan as settled.
+                            </>
+                          )}
+                        </p>
+                        {loanSettleError && (
+                          <p className="text-[11px] font-medium text-rose-500">{loanSettleError}</p>
+                        )}
+                        <div className="flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            disabled={isSettling}
+                            onClick={() => {
+                              setConfirmingLoanId(null);
+                              setLoanSettleError('');
+                            }}
+                            className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold cursor-pointer ${
+                              isDark ? 'bg-white/10 text-slate-300' : 'bg-white text-slate-700 border border-slate-200'
+                            }`}
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isSettling}
+                            onClick={() => handleSettleWalletLoan(l, isOutFromHere)}
+                            className={`rounded-lg px-3 py-1 text-[11px] font-bold text-white cursor-pointer disabled:opacity-50 ${
+                              isOutFromHere
+                                ? 'bg-emerald-600 hover:bg-emerald-500'
+                                : 'bg-rose-600 hover:bg-rose-500'
+                            }`}
+                          >
+                            {isSettling ? 'Saving…' : 'Confirm'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </li>
                 );
               })}

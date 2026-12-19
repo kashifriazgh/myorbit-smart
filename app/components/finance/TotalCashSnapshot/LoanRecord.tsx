@@ -19,6 +19,7 @@ import {
   IconButton,
   Collapse,
   InputAdornment,
+  Chip,
 } from '@mui/material';
 import { useEffect, useState } from 'react';
 import {
@@ -78,6 +79,36 @@ interface Props {
   snapshot: TotalCashSnapshot;
   externalOpen?: boolean;
   onExternalClose?: () => void;
+}
+
+export function getSuggestedLoanDueDates(baseDate: Date = new Date()): { label: string; iso: string }[] {
+  const toIso = (d: Date) => {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
+  const addDays = (days: number) =>
+    toIso(new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate() + days));
+
+  const endOfMonth = new Date(baseDate.getFullYear(), baseDate.getMonth() + 1, 0);
+  const firstNextMonth = new Date(baseDate.getFullYear(), baseDate.getMonth() + 1, 1);
+  const inOneMonth = new Date(baseDate.getFullYear(), baseDate.getMonth() + 1, baseDate.getDate());
+
+  const candidates = [
+    { label: 'In 3 days', iso: addDays(3) },
+    { label: 'Next week', iso: addDays(7) },
+    { label: 'End of month', iso: toIso(endOfMonth) },
+    { label: '1st next month', iso: toIso(firstNextMonth) },
+    { label: 'In 1 month', iso: toIso(inOneMonth) },
+  ];
+
+  const seen = new Set<string>();
+  return candidates.filter((c) => {
+    if (seen.has(c.iso)) return false;
+    seen.add(c.iso);
+    return true;
+  });
 }
 
 export default function LoanDialog({ onAddMoney, onSuccess, snapshot, externalOpen, onExternalClose }: Props) {
@@ -559,12 +590,12 @@ export default function LoanDialog({ onAddMoney, onSuccess, snapshot, externalOp
   const fromSourceKey = fromType !== 'outside'
     ? getSourceKey(fromType as import('@/app/lib/interface').TransactionSource, fromBankName, fromCustomName)
     : '';
-  const isFromLocked = fromType !== 'outside' && snapshot.sourceOwnership?.[fromSourceKey]?.isLocked;
-  const fromExistingHolders = fromType !== 'outside' ? (snapshot.heldBy?.[fromSourceKey] || []) : [];
+  const isFromLocked = fromType !== 'outside' && snapshot?.sourceOwnership?.[fromSourceKey]?.isLocked;
+  const fromExistingHolders = fromType !== 'outside' ? (snapshot?.heldBy?.[fromSourceKey] || []) : [];
 
   const fromEnvelopes = (() => {
     if (!fromSourceKey) return [];
-    const allocs = snapshot.sourceOwnership?.[fromSourceKey]?.allocations;
+    const allocs = snapshot?.sourceOwnership?.[fromSourceKey]?.allocations;
     if (!allocs || allocs.length === 0) return [];
     const sum = allocs.reduce((s, a) => s + (Number(a.amount) || 0), 0);
     const diff = Math.max(0, fromAvailable - sum);
@@ -581,11 +612,11 @@ export default function LoanDialog({ onAddMoney, onSuccess, snapshot, externalOp
   const toSourceKey = (toType !== 'outside' && toType !== 'immediate_expended')
     ? getSourceKey(toType as import('@/app/lib/interface').TransactionSource, toBankName, toCustomName)
     : '';
-  const toExistingHolders = (toType !== 'outside' && toType !== 'immediate_expended') ? (snapshot.heldBy?.[toSourceKey] || []) : [];
+  const toExistingHolders = (toType !== 'outside' && toType !== 'immediate_expended') ? (snapshot?.heldBy?.[toSourceKey] || []) : [];
 
   const toEnvelopes = (() => {
     if (!toSourceKey) return [];
-    const allocs = snapshot.sourceOwnership?.[toSourceKey]?.allocations;
+    const allocs = snapshot?.sourceOwnership?.[toSourceKey]?.allocations;
     if (!allocs || allocs.length === 0) return [];
     return allocs.map((a, idx) => ({
       id: a.id,
@@ -1190,15 +1221,30 @@ export default function LoanDialog({ onAddMoney, onSuccess, snapshot, externalOp
                 )}
 
                 {/* ── Due Date & Note (shared) ── */}
-                <TextField
-                  fullWidth size="small"
-                  type="date"
-                  label="Due Date (optional)"
-                  InputLabelProps={{ shrink: true }}
-                  value={dueDate}
-                  onChange={(e) => setDueDate(e.target.value)}
-                  InputProps={{ startAdornment: <DateIcon sx={{ mr: 1, color: 'text.secondary', fontSize: 18 }} /> }}
-                />
+                <Box>
+                  <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap mb={1}>
+                    {getSuggestedLoanDueDates().map((s) => (
+                      <Chip
+                        key={s.label}
+                        size="small"
+                        label={s.label}
+                        variant={dueDate === s.iso ? 'filled' : 'outlined'}
+                        color={dueDate === s.iso ? 'primary' : 'default'}
+                        onClick={() => setDueDate(s.iso)}
+                        sx={{ fontSize: '0.7rem', fontWeight: 700, cursor: 'pointer' }}
+                      />
+                    ))}
+                  </Stack>
+                  <TextField
+                    fullWidth size="small"
+                    type="date"
+                    label="Due Date (optional)"
+                    InputLabelProps={{ shrink: true }}
+                    value={dueDate}
+                    onChange={(e) => setDueDate(e.target.value)}
+                    InputProps={{ startAdornment: <DateIcon sx={{ mr: 1, color: 'text.secondary', fontSize: 18 }} /> }}
+                  />
+                </Box>
 
                 <TextField
                   fullWidth size="small"
