@@ -26,12 +26,15 @@ import {
   Edit2,
   Check,
 } from 'lucide-react';
-import {
-  WalletAllocation,
-  CashTransaction,
-} from '@/app/lib/interface';
+import { WalletAllocation, CashTransaction } from '@/app/lib/interface';
 import { db } from '@/app/lib/firebase';
-import { collection, query, where, getDocs, Timestamp } from 'firebase/firestore';
+import {
+  collection,
+  query,
+  where,
+  getDocs,
+  Timestamp,
+} from 'firebase/firestore';
 
 interface WalletDetailsModalProps {
   open: boolean;
@@ -64,7 +67,7 @@ interface WalletDetailsModalProps {
     reservedAmount: number,
     ownerName: string,
     hasOwnThisMoney: boolean,
-    holderName?: string
+    holderName?: string,
   ) => Promise<void>;
   onDeleteWallet: (walletId: string) => Promise<void>;
   userId: string;
@@ -84,7 +87,9 @@ export default function WalletDetailsModal({
   onDeleteWallet,
   userId,
 }: WalletDetailsModalProps) {
-  const [activeTab, setActiveTab] = useState<'overview' | 'settings'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'settings'>(
+    'overview',
+  );
   const [recentTxns, setRecentTxns] = useState<CashTransaction[]>([]);
   const [loadingTxns, setLoadingTxns] = useState(false);
 
@@ -93,7 +98,9 @@ export default function WalletDetailsModal({
   const [ownerIsSelf, setOwnerIsSelf] = useState(true);
   const [ownerName, setOwnerName] = useState('');
   const [reservedInput, setReservedInput] = useState('0');
-  const [allocationsList, setAllocationsList] = useState<WalletAllocation[]>([]);
+  const [allocationsList, setAllocationsList] = useState<WalletAllocation[]>(
+    [],
+  );
   const [savingSettings, setSavingSettings] = useState(false);
 
   useEffect(() => {
@@ -113,7 +120,7 @@ export default function WalletDetailsModal({
       try {
         const q = query(
           collection(db, 'cashTransactions'),
-          where('userId', '==', userId)
+          where('userId', '==', userId),
         );
         const snap = await getDocs(q);
         const matched: CashTransaction[] = [];
@@ -121,11 +128,14 @@ export default function WalletDetailsModal({
           const data = d.data() as CashTransaction;
           // Check if matches this wallet by bank, custom, or source type
           const isMatch =
-            (wallet.id.startsWith('bank:') && data.BankName === wallet.id.replace('bank:', '')) ||
+            (wallet.id.startsWith('bank:') &&
+              data.BankName === wallet.id.replace('bank:', '')) ||
             (wallet.id.startsWith('custom:') &&
-              data.customPaymentHeadName === wallet.id.replace('custom:', '')) ||
-            (data.source === wallet.id) ||
-            (data.walletName && data.walletName.toLowerCase() === wallet.name.toLowerCase());
+              data.customPaymentHeadName ===
+                wallet.id.replace('custom:', '')) ||
+            data.source === wallet.id ||
+            (data.walletName &&
+              data.walletName.toLowerCase() === wallet.name.toLowerCase());
           if (isMatch) {
             matched.push({
               id: d.id,
@@ -134,8 +144,8 @@ export default function WalletDetailsModal({
                 data.createdAt instanceof Timestamp
                   ? data.createdAt.toDate()
                   : data.createdAt instanceof Date
-                  ? data.createdAt
-                  : new Date(String(data.createdAt)),
+                    ? data.createdAt
+                    : new Date(String(data.createdAt)),
             });
           }
         });
@@ -159,7 +169,7 @@ export default function WalletDetailsModal({
   // Financial calculations
   const totalBalance = wallet.amount || 0;
   const reservedBalance = Number(wallet.reservedAmount || 0);
-  
+
   // Available balance excludes locked funds and other owners' allocations
   let availableBalance = totalBalance;
   if (wallet.isLocked) {
@@ -193,7 +203,7 @@ export default function WalletDetailsModal({
         allocationsList,
         finalReserved,
         ownerIsSelf ? 'You' : ownerName.trim() || 'Someone else',
-        ownerIsSelf
+        ownerIsSelf,
       );
       setIsEditing(false);
     } catch (e) {
@@ -209,11 +219,19 @@ export default function WalletDetailsModal({
       onClose={onClose}
       fullWidth
       maxWidth="sm"
+      sx={{
+        '& .MuiDialog-container': {
+          p: { xs: 0, sm: 2 },
+        },
+      }}
       PaperProps={{
         sx: {
+          width: { xs: '100vw', sm: '600px' },
+          maxWidth: { xs: '100vw', sm: '600px' },
+          m: { xs: 0, sm: 'auto' },
           backgroundColor: '#0d131f',
           color: '#f8fafc',
-          borderRadius: 4,
+          borderRadius: { xs: 0, sm: 4 },
           border: '1px solid rgba(255, 255, 255, 0.1)',
         },
       }}
@@ -228,7 +246,9 @@ export default function WalletDetailsModal({
           </div>
           <div>
             <div className="flex items-center gap-2">
-              <h2 className="text-lg font-bold text-white tracking-tight">{wallet.name}</h2>
+              <h2 className="text-lg font-bold text-white tracking-tight">
+                {wallet.name}
+              </h2>
               {wallet.isLocked && (
                 <span className="flex items-center gap-1 text-[11px] font-semibold bg-rose-500/20 text-rose-300 border border-rose-500/40 px-2 py-0.5 rounded-full">
                   <Lock size={11} /> Locked
@@ -242,13 +262,19 @@ export default function WalletDetailsModal({
             </div>
             <div className="flex items-center gap-1.5 text-xs text-slate-400 mt-0.5">
               {getWalletTypeIcon(wallet.walletType)}
-              <span className="capitalize">{wallet.walletType.replace('_', ' ')}</span>
+              <span className="capitalize">
+                {wallet.walletType.replace('_', ' ')}
+              </span>
               <span>•</span>
               <span>Owner: {wallet.owner}</span>
             </div>
           </div>
         </div>
-        <IconButton size="small" onClick={onClose} sx={{ color: 'rgba(255, 255, 255, 0.6)' }}>
+        <IconButton
+          size="small"
+          onClick={onClose}
+          sx={{ color: 'rgba(255, 255, 255, 0.6)' }}
+        >
           <X size={18} />
         </IconButton>
       </DialogTitle>
@@ -286,37 +312,55 @@ export default function WalletDetailsModal({
             {/* Balance Overview Cards */}
             <div className="grid grid-cols-3 gap-2.5">
               <div className="bg-slate-900/90 border border-white/10 p-3 rounded-2xl flex flex-col gap-1">
-                <span className="text-[11px] font-medium text-slate-400">Total Balance</span>
+                <span className="text-[11px] font-medium text-slate-400">
+                  Total Balance
+                </span>
                 <span className="text-base font-bold text-white tabular-nums">
                   {fmt(totalBalance)}
                 </span>
-                <span className="text-[10px] text-slate-500">Gross recorded</span>
+                <span className="text-[10px] text-slate-500">
+                  Gross recorded
+                </span>
               </div>
 
               <div className="bg-emerald-950/30 border border-emerald-500/30 p-3 rounded-2xl flex flex-col gap-1">
-                <span className="text-[11px] font-medium text-emerald-400">Available to Spend</span>
+                <span className="text-[11px] font-medium text-emerald-400">
+                  Available to Spend
+                </span>
                 <span className="text-base font-bold text-emerald-400 tabular-nums">
                   {fmt(availableBalance)}
                 </span>
-                <span className="text-[10px] text-emerald-400/70">Personally usable</span>
+                <span className="text-[10px] text-emerald-400/70">
+                  Personally usable
+                </span>
               </div>
 
               <div className="bg-amber-950/20 border border-amber-500/20 p-3 rounded-2xl flex flex-col gap-1">
-                <span className="text-[11px] font-medium text-amber-400">Reserved / Planned</span>
+                <span className="text-[11px] font-medium text-amber-400">
+                  Reserved / Planned
+                </span>
                 <span className="text-base font-bold text-amber-300 tabular-nums">
                   {fmt(reservedBalance)}
                 </span>
-                <span className="text-[10px] text-amber-400/70">Not spendable</span>
+                <span className="text-[10px] text-amber-400/70">
+                  Not spendable
+                </span>
               </div>
             </div>
 
             {/* Security Lock Notice if locked */}
             {wallet.isLocked && (
               <div className="p-3 bg-rose-500/10 border border-rose-500/30 rounded-xl flex items-start gap-2.5 text-xs text-rose-300">
-                <ShieldAlert size={16} className="shrink-0 mt-0.5 text-rose-400" />
+                <ShieldAlert
+                  size={16}
+                  className="shrink-0 mt-0.5 text-rose-400"
+                />
                 <div>
-                  <strong className="font-semibold block">Security Lock Active</strong>
-                  Spending and transfers from this wallet are restricted for security. To operate, unlock the wallet in Settings below.
+                  <strong className="font-semibold block">
+                    Security Lock Active
+                  </strong>
+                  Spending and transfers from this wallet are restricted for
+                  security. To operate, unlock the wallet in Settings below.
                 </div>
               </div>
             )}
@@ -326,8 +370,11 @@ export default function WalletDetailsModal({
               <div className="p-3 bg-blue-500/10 border border-blue-500/30 rounded-xl flex items-start gap-2.5 text-xs text-blue-300">
                 <Users size={16} className="shrink-0 mt-0.5 text-blue-400" />
                 <div>
-                  <strong className="font-semibold block">Belongs to: {wallet.owner}</strong>
-                  This money belongs to someone else (or an external party) and is excluded from your personal spendable overview.
+                  <strong className="font-semibold block">
+                    Belongs to: {wallet.owner}
+                  </strong>
+                  This money belongs to someone else (or an external party) and
+                  is excluded from your personal spendable overview.
                 </div>
               </div>
             )}
@@ -363,7 +410,12 @@ export default function WalletDetailsModal({
                       : 'bg-rose-600/20 hover:bg-rose-600/30 border-rose-500/40 text-rose-300 cursor-pointer'
                   }`}
                 >
-                  <MinusCircle size={18} className={wallet.isLocked ? 'text-slate-500' : 'text-rose-400'} />
+                  <MinusCircle
+                    size={18}
+                    className={
+                      wallet.isLocked ? 'text-slate-500' : 'text-rose-400'
+                    }
+                  />
                   <span>Spend</span>
                 </button>
 
@@ -380,17 +432,25 @@ export default function WalletDetailsModal({
                       : 'bg-blue-600/20 hover:bg-blue-600/30 border-blue-500/40 text-blue-300 cursor-pointer'
                   }`}
                 >
-                  <ArrowRightLeft size={18} className={wallet.isLocked ? 'text-slate-500' : 'text-blue-400'} />
+                  <ArrowRightLeft
+                    size={18}
+                    className={
+                      wallet.isLocked ? 'text-slate-500' : 'text-blue-400'
+                    }
+                  />
                   <span>Transfer</span>
                 </button>
               </div>
             </div>
 
             {/* Purpose & Allocations Breakdown */}
-            {(wallet.purpose || (wallet.allocations && wallet.allocations.length > 0)) && (
+            {(wallet.purpose ||
+              (wallet.allocations && wallet.allocations.length > 0)) && (
               <div className="bg-slate-900/60 p-3 rounded-2xl border border-white/10 flex flex-col gap-2">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-slate-300">Allocations & Purpose</span>
+                  <span className="text-xs font-semibold text-slate-300">
+                    Allocations & Purpose
+                  </span>
                   {wallet.purpose && (
                     <span className="text-[11px] bg-slate-800 text-slate-300 px-2 py-0.5 rounded-full border border-white/10">
                       🎯 {wallet.purpose}
@@ -406,14 +466,22 @@ export default function WalletDetailsModal({
                         className="flex items-center justify-between text-xs py-1.5 px-2 bg-slate-800/60 rounded-lg border border-white/5"
                       >
                         <div className="flex items-center gap-2">
-                          <span className="font-semibold text-slate-200">{a.owner}</span>
+                          <span className="font-semibold text-slate-200">
+                            {a.owner}
+                          </span>
                           {a.purpose && (
-                            <span className="text-[10px] text-slate-400">({a.purpose})</span>
+                            <span className="text-[10px] text-slate-400">
+                              ({a.purpose})
+                            </span>
                           )}
-                          {a.isLocked && <Lock size={12} className="text-rose-400" />}
+                          {a.isLocked && (
+                            <Lock size={12} className="text-rose-400" />
+                          )}
                         </div>
                         <div className="flex items-center gap-2">
-                          <span className="font-bold tabular-nums text-white">{fmt(a.amount)}</span>
+                          <span className="font-bold tabular-nums text-white">
+                            {fmt(a.amount)}
+                          </span>
                           {a.reservedAmount ? (
                             <span className="text-[10px] text-amber-400">
                               (Res: {fmt(a.reservedAmount)})
@@ -430,14 +498,18 @@ export default function WalletDetailsModal({
             {/* Recent Transactions in this Wallet */}
             <div>
               <div className="flex items-center justify-between mb-2">
-                <span className="text-xs font-semibold text-slate-400">Recent Transactions</span>
+                <span className="text-xs font-semibold text-slate-400">
+                  Recent Transactions
+                </span>
                 <span className="text-[11px] text-slate-500">
                   {recentTxns.length} recorded
                 </span>
               </div>
 
               {loadingTxns ? (
-                <div className="py-4 text-center text-xs text-slate-400">Loading activity…</div>
+                <div className="py-4 text-center text-xs text-slate-400">
+                  Loading activity…
+                </div>
               ) : recentTxns.length === 0 ? (
                 <div className="py-4 text-center text-xs text-slate-500 bg-slate-900/40 rounded-xl border border-white/5">
                   No recent transactions recorded for this wallet yet.
@@ -454,18 +526,25 @@ export default function WalletDetailsModal({
                       >
                         <div className="flex flex-col">
                           <span className="font-semibold text-slate-200">
-                            {t.note || (isIncome ? 'Deposit' : isTransfer ? 'Transfer' : 'Expense')}
+                            {t.note ||
+                              (isIncome
+                                ? 'Deposit'
+                                : isTransfer
+                                  ? 'Transfer'
+                                  : 'Expense')}
                           </span>
                           <span className="text-[10px] text-slate-500">
                             {t.createdAt
                               ? (t.createdAt instanceof Date
                                   ? t.createdAt
                                   : t.createdAt instanceof Timestamp
-                                  ? t.createdAt.toDate()
-                                  : new Date(String(t.createdAt))
+                                    ? t.createdAt.toDate()
+                                    : new Date(String(t.createdAt))
                                 ).toLocaleDateString()
                               : ''}
-                            {t.balanceAfter !== undefined ? ` • Bal: ${fmt(t.balanceAfter)}` : ''}
+                            {t.balanceAfter !== undefined
+                              ? ` • Bal: ${fmt(t.balanceAfter)}`
+                              : ''}
                           </span>
                         </div>
                         <span
@@ -473,8 +552,8 @@ export default function WalletDetailsModal({
                             isIncome
                               ? 'text-emerald-400'
                               : isTransfer
-                              ? 'text-blue-400'
-                              : 'text-rose-400'
+                                ? 'text-blue-400'
+                                : 'text-rose-400'
                           }`}
                         >
                           {isIncome ? '+' : isTransfer ? '↔ ' : '-'}
@@ -495,16 +574,21 @@ export default function WalletDetailsModal({
                 Security & Operational Lock
               </h3>
               <p className="text-xs text-slate-400">
-                A security lock prevents any accidental spending, deductions, or transfers from this wallet.
+                A security lock prevents any accidental spending, deductions, or
+                transfers from this wallet.
               </p>
               <div className="flex items-center justify-between pt-1">
-                <span className="text-xs text-slate-300 font-medium">Wallet Lock Status:</span>
+                <span className="text-xs text-slate-300 font-medium">
+                  Wallet Lock Status:
+                </span>
                 <Button
                   onClick={() => onToggleLock(wallet.id, wallet.isLocked)}
                   variant="outlined"
                   size="small"
                   color={wallet.isLocked ? 'error' : 'inherit'}
-                  startIcon={wallet.isLocked ? <Unlock size={14} /> : <Lock size={14} />}
+                  startIcon={
+                    wallet.isLocked ? <Unlock size={14} /> : <Lock size={14} />
+                  }
                   sx={{ textTransform: 'none', borderRadius: 2 }}
                 >
                   {wallet.isLocked ? 'Unlock Wallet' : 'Lock Wallet'}
@@ -550,12 +634,20 @@ export default function WalletDetailsModal({
               {!isEditing ? (
                 <div className="grid grid-cols-2 gap-2 text-xs">
                   <div>
-                    <span className="text-slate-500 block text-[11px]">Primary Owner</span>
-                    <span className="text-slate-200 font-semibold">{wallet.owner}</span>
+                    <span className="text-slate-500 block text-[11px]">
+                      Primary Owner
+                    </span>
+                    <span className="text-slate-200 font-semibold">
+                      {wallet.owner}
+                    </span>
                   </div>
                   <div>
-                    <span className="text-slate-500 block text-[11px]">Reserved Amount</span>
-                    <span className="text-amber-400 font-semibold">{fmt(Number(wallet.reservedAmount || 0))}</span>
+                    <span className="text-slate-500 block text-[11px]">
+                      Reserved Amount
+                    </span>
+                    <span className="text-amber-400 font-semibold">
+                      {fmt(Number(wallet.reservedAmount || 0))}
+                    </span>
                   </div>
                 </div>
               ) : (
@@ -590,7 +682,9 @@ export default function WalletDetailsModal({
 
                   {!ownerIsSelf && (
                     <div>
-                      <label className="text-[11px] text-slate-400 block mb-1">Owner Name</label>
+                      <label className="text-[11px] text-slate-400 block mb-1">
+                        Owner Name
+                      </label>
                       <input
                         type="text"
                         value={ownerName}
@@ -603,7 +697,8 @@ export default function WalletDetailsModal({
 
                   <div>
                     <label className="text-[11px] text-slate-400 block mb-1">
-                      Reserved Amount (PKR) - affects spendable balance without locking the wallet:
+                      Reserved Amount (PKR) - affects spendable balance without
+                      locking the wallet:
                     </label>
                     <input
                       type="number"
@@ -623,14 +718,19 @@ export default function WalletDetailsModal({
             {wallet.category !== 'built-in' && (
               <div className="p-3 bg-rose-950/20 border border-rose-500/30 rounded-2xl flex items-center justify-between">
                 <div>
-                  <h4 className="text-xs font-bold text-rose-300">Delete Wallet</h4>
+                  <h4 className="text-xs font-bold text-rose-300">
+                    Delete Wallet
+                  </h4>
                   <p className="text-[11px] text-slate-400">
-                    Permanently delete this custom or bank wallet and remove it from snapshot.
+                    Permanently delete this custom or bank wallet and remove it
+                    from snapshot.
                   </p>
                 </div>
                 <Button
                   onClick={() => {
-                    if (confirm(`Are you sure you want to delete ${wallet.name}?`)) {
+                    if (
+                      confirm(`Are you sure you want to delete ${wallet.name}?`)
+                    ) {
                       onDeleteWallet(wallet.id);
                     }
                   }}

@@ -2,7 +2,15 @@
 
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { ChevronRight, Clock, Eye, EyeOff, Landmark, Wallet, X } from 'lucide-react';
+import {
+  ChevronRight,
+  Clock,
+  Eye,
+  EyeOff,
+  Landmark,
+  Wallet,
+  X,
+} from 'lucide-react';
 
 export interface BreakdownSourceEntry {
   id: string;
@@ -99,14 +107,38 @@ interface FinancialOverviewProps {
 const fmt = (n: number) => Math.round(Number(n || 0)).toLocaleString('en-US');
 const formatRs = (n: number) => `Rs ${fmt(n)}`;
 
-const OTHER_META: Record<string, { label: string; hint: string; dot: string; bar: string }> = {
-  reserved: { label: 'Reserved', hint: 'Mukhtas Raqam', dot: 'bg-amber-400', bar: 'bg-amber-400' },
-  savings: { label: 'Savings', hint: 'Bachat', dot: 'bg-sky-400', bar: 'bg-sky-400' },
-  amanat: { label: 'Amanat', hint: 'Amanat', dot: 'bg-violet-400', bar: 'bg-violet-400' },
+const OTHER_META: Record<
+  string,
+  { label: string; hint: string; dot: string; bar: string }
+> = {
+  reserved: {
+    label: 'Reserved',
+    hint: 'Mukhtas Raqam',
+    dot: 'bg-amber-400',
+    bar: 'bg-amber-400',
+  },
+  savings: {
+    label: 'Savings',
+    hint: 'Bachat',
+    dot: 'bg-sky-400',
+    bar: 'bg-sky-400',
+  },
+  amanat: {
+    label: 'Amanat',
+    hint: 'Amanat',
+    dot: 'bg-violet-400',
+    bar: 'bg-violet-400',
+  },
 };
 
-const WALLET_TILES_LIGHT = ['bg-teal-100 text-teal-600', 'bg-indigo-100 text-indigo-600'];
-const WALLET_TILES_DARK = ['bg-teal-500/20 text-teal-300', 'bg-indigo-500/20 text-indigo-300'];
+const WALLET_TILES_LIGHT = [
+  'bg-teal-100 text-teal-600',
+  'bg-indigo-100 text-indigo-600',
+];
+const WALLET_TILES_DARK = [
+  'bg-teal-500/20 text-teal-300',
+  'bg-indigo-500/20 text-indigo-300',
+];
 
 export default function FinancialOverview({
   data = EMPTY_FINANCIAL_OVERVIEW_DATA,
@@ -119,7 +151,9 @@ export default function FinancialOverview({
   onSelectWallet,
   isDark = true,
 }: FinancialOverviewProps) {
-  const [selectedCategoryKey, setSelectedCategoryKey] = useState<string | null>(null);
+  const [selectedCategoryKey, setSelectedCategoryKey] = useState<string | null>(
+    null,
+  );
 
   const { total, items } = data;
   const spendable = items.find((i) => i.key === 'spendable');
@@ -145,7 +179,9 @@ export default function FinancialOverview({
   });
 
   // Show max 2 wallets that hold at least 1 PKR
-  const visibleWallets = wallets.filter((w) => Number(w.amount) >= 1).slice(0, 2);
+  const visibleWallets = wallets
+    .filter((w) => Number(w.amount) >= 1)
+    .slice(0, 2);
 
   const selectedItem = items.find((i) => i.key === selectedCategoryKey) ?? null;
 
@@ -187,7 +223,9 @@ export default function FinancialOverview({
             <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-400 text-white shadow-sm">
               <Wallet size={19} strokeWidth={2} />
             </span>
-            <p className={`text-sm font-semibold ${isDark ? 'text-emerald-200' : 'text-emerald-800'}`}>
+            <p
+              className={`text-sm font-semibold ${isDark ? 'text-emerald-200' : 'text-emerald-800'}`}
+            >
               Spendable
             </p>
           </div>
@@ -195,7 +233,9 @@ export default function FinancialOverview({
             {illustrative && (
               <span
                 className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
-                  isDark ? 'bg-emerald-500/20 text-emerald-300' : 'bg-emerald-100 text-emerald-700'
+                  isDark
+                    ? 'bg-emerald-500/20 text-emerald-300'
+                    : 'bg-emerald-100 text-emerald-700'
                 }`}
               >
                 Sample
@@ -225,7 +265,9 @@ export default function FinancialOverview({
               isDark ? 'text-emerald-200/80' : 'text-emerald-800/75'
             }`}
           >
-            <span className={`font-bold tabular-nums ${isDark ? 'text-white' : 'text-emerald-950'}`}>
+            <span
+              className={`font-bold tabular-nums ${isDark ? 'text-white' : 'text-emerald-950'}`}
+            >
               {balancesVisible ? fmt(loanDueThisMonth) : '••••'} PKR
             </span>{' '}
             is loan due in this month
@@ -234,7 +276,9 @@ export default function FinancialOverview({
 
         <div
           className={`relative mt-4 inline-flex items-center gap-2 rounded-full px-3.5 py-2 text-xs sm:text-sm font-semibold shadow-sm ${
-            isDark ? 'bg-white/10 text-emerald-200' : 'bg-white text-emerald-800'
+            isDark
+              ? 'bg-white/10 text-emerald-200'
+              : 'bg-white text-emerald-800'
           }`}
         >
           <Clock size={15} className="shrink-0" />
@@ -295,7 +339,7 @@ export default function FinancialOverview({
                 style={{ width: `${pct(o.value)}%` }}
                 title={o.label}
               />
-            ) : null
+            ) : null,
           )}
         </div>
 
@@ -324,7 +368,13 @@ export default function FinancialOverview({
       </section>
 
       {/* ── Wallets (Max 2 with >= 1 PKR) ──────────────────────────── */}
-      <section>
+      <section
+        className={`my-5 sm:my-6 rounded-3xl border px-3.5 py-4 sm:px-4 sm:py-5 ${
+          isDark
+            ? 'border-sky-400/20 bg-sky-950/20 shadow-lg shadow-sky-950/10'
+            : 'border-sky-200/80 bg-sky-50/70 shadow-sm'
+        }`}
+      >
         <div className="mb-2.5 flex items-center justify-between px-1">
           <h2
             className={`text-base sm:text-lg font-extrabold tracking-tight ${
@@ -336,7 +386,9 @@ export default function FinancialOverview({
           <Link
             href="/finance/wallets"
             className={`flex items-center gap-0.5 rounded-lg px-2 py-1 text-xs sm:text-sm font-semibold transition ${
-              isDark ? 'text-slate-400 hover:text-white' : 'text-slate-600 hover:text-slate-900'
+              isDark
+                ? 'text-slate-400 hover:text-white'
+                : 'text-slate-600 hover:text-slate-900'
             }`}
           >
             See all
@@ -347,13 +399,17 @@ export default function FinancialOverview({
         {visibleWallets.length === 0 ? (
           <div
             className={`rounded-3xl border-2 border-dashed p-6 text-center text-sm ${
-              isDark ? 'border-slate-700 text-slate-400' : 'border-slate-300 text-slate-500'
+              isDark
+                ? 'border-slate-700 text-slate-400'
+                : 'border-slate-300 text-slate-500'
             }`}
           >
             No wallets with balance yet.
           </div>
         ) : (
-          <div className={`grid gap-3 ${visibleWallets.length === 1 ? 'grid-cols-1' : 'grid-cols-2'}`}>
+          <div
+            className={`grid gap-3 ${visibleWallets.length === 1 ? 'grid-cols-1' : 'grid-cols-2'}`}
+          >
             {visibleWallets.map((w, i) => (
               <button
                 key={w.id}
@@ -368,10 +424,16 @@ export default function FinancialOverview({
                 <span className="flex items-center justify-between">
                   <span
                     className={`flex h-9 w-9 items-center justify-center rounded-xl ${
-                      isDark ? WALLET_TILES_DARK[i % 2] : WALLET_TILES_LIGHT[i % 2]
+                      isDark
+                        ? WALLET_TILES_DARK[i % 2]
+                        : WALLET_TILES_LIGHT[i % 2]
                     }`}
                   >
-                    {w.icon === 'bank' ? <Landmark size={18} /> : <Wallet size={18} />}
+                    {w.icon === 'bank' ? (
+                      <Landmark size={18} />
+                    ) : (
+                      <Wallet size={18} />
+                    )}
                   </span>
                   <ChevronRight
                     size={16}
@@ -402,7 +464,9 @@ export default function FinancialOverview({
       {selectedItem && (
         <div
           className="fixed inset-0 z-[1300] flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs p-0 sm:p-4"
-          onMouseDown={(e) => e.target === e.currentTarget && setSelectedCategoryKey(null)}
+          onMouseDown={(e) =>
+            e.target === e.currentTarget && setSelectedCategoryKey(null)
+          }
           role="dialog"
           aria-modal="true"
           aria-label={`${selectedItem.label} breakdown`}
@@ -420,10 +484,16 @@ export default function FinancialOverview({
               }`}
             >
               <div className="flex items-center gap-2.5">
-                <span className={`h-3.5 w-3.5 rounded-full ${selectedItem.dot}`} />
+                <span
+                  className={`h-3.5 w-3.5 rounded-full ${selectedItem.dot}`}
+                />
                 <div>
-                  <h3 className="text-base font-bold leading-tight">{selectedItem.label}</h3>
-                  <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                  <h3 className="text-base font-bold leading-tight">
+                    {selectedItem.label}
+                  </h3>
+                  <p
+                    className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}
+                  >
                     Sources across your wallets &amp; envelopes
                   </p>
                 </div>
@@ -443,7 +513,9 @@ export default function FinancialOverview({
             </div>
 
             <div className="mt-4">
-              <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+              <p
+                className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}
+              >
                 Total {selectedItem.label}
               </p>
               <p className="mt-0.5 text-2xl font-extrabold tabular-nums">
@@ -480,7 +552,9 @@ export default function FinancialOverview({
                         }`}
                       >
                         <div className="min-w-0">
-                          <p className="truncate text-sm font-semibold">{src.walletName}</p>
+                          <p className="truncate text-sm font-semibold">
+                            {src.walletName}
+                          </p>
                           <p
                             className={`truncate text-xs ${
                               isDark ? 'text-slate-400' : 'text-slate-500'

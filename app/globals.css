@@ -27,6 +27,27 @@ body {
   font-family: Arial, Helvetica, sans-serif;
 }
 
+.field-input {
+  width: 100%;
+  min-width: 0;
+  border: 2px solid #e2e8f0;
+  border-radius: 1rem;
+  background: #f8fafc;
+  padding: 0.75rem 1rem;
+  color: #0f172a;
+  font-size: 0.875rem;
+  font-weight: 700;
+  outline: none;
+  transition:
+    border-color 150ms ease,
+    background-color 150ms ease;
+}
+
+.field-input:focus {
+  border-color: #10b981;
+  background: #ffffff;
+}
+
 /* Make the editor area look like a proper textarea / note box */
 .ProseMirror {
   min-height: 120px;
@@ -82,7 +103,6 @@ body {
 
 /* Hide navigation buttons on small mobile devices to save space */
 @media (max-width: 640px) {
-
   .dateSwiper .swiper-button-next,
   .dateSwiper .swiper-button-prev {
     display: none !important;
@@ -98,8 +118,8 @@ body {
 /* Hide scrollbar for IE, Edge and Firefox */
 .no-scrollbar,
 .scrollbar-none {
-  -ms-overflow-style: none !important;  /* IE and Edge */
-  scrollbar-width: none !important;  /* Firefox */
+  -ms-overflow-style: none !important; /* IE and Edge */
+  scrollbar-width: none !important; /* Firefox */
 }
 
 /* Custom scrollbars for dark mode to prevent bright white tracks */
@@ -130,19 +150,27 @@ body {
 }
 
 /* RTL / Urdu Font Adjustments */
-[dir="rtl"] {
-  font-family: var(--font-noto-urdu), system-ui, -apple-system, sans-serif;
+[dir='rtl'] {
+  font-family:
+    var(--font-noto-urdu),
+    system-ui,
+    -apple-system,
+    sans-serif;
 }
 
-[dir="rtl"] p,
-[dir="rtl"] span,
-[dir="rtl"] h1,
-[dir="rtl"] h2,
-[dir="rtl"] h3,
-[dir="rtl"] h4,
-[dir="rtl"] h5,
-[dir="rtl"] h6,
-[dir="rtl"] button {
-  font-family: var(--font-noto-urdu), system-ui, -apple-system, sans-serif !important;
+[dir='rtl'] p,
+[dir='rtl'] span,
+[dir='rtl'] h1,
+[dir='rtl'] h2,
+[dir='rtl'] h3,
+[dir='rtl'] h4,
+[dir='rtl'] h5,
+[dir='rtl'] h6,
+[dir='rtl'] button {
+  font-family:
+    var(--font-noto-urdu),
+    system-ui,
+    -apple-system,
+    sans-serif !important;
   line-height: 1.8 !important;
 }
