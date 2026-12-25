@@ -101,6 +101,7 @@ export default function LoanRecordsPage() {
   const [banks, setBanks] = useState<Bank[]>([]);
   const [customPaymentHeads, setCustomPaymentHeads] = useState<CustomPaymentHead[]>([]);
   const [selectedSource, setSelectedSource] = useState<string>('in_hand');
+  const [selectedEnvelopeId, setSelectedEnvelopeId] = useState<string>('');
   const [selectedHolder, setSelectedHolder] = useState<string>('Unassigned');
 
   const fetchLoans = useCallback(async () => {
@@ -367,13 +368,21 @@ export default function LoanRecordsPage() {
     }
 
     if (loan.type === 'lend') {
-      if (fromSrc && fromSrc !== 'outside') {
+      if (loan.fromSourceKey && loan.fromSource !== 'outside') {
+        defaultSource = loan.fromSourceKey;
+      } else if (fromSrc && fromSrc !== 'outside') {
         if (fromSrc === 'bank') {
-          const bank = banks.find((b) => b.id === fromSrcBankId || b.name === fromSrc);
+          const bank = banks.find(
+            (b) => b.id === fromSrcBankId || b.name === loan.fromSourceName || b.name === fromSrc
+          );
           if (bank) defaultSource = `bank:${bank.name}`;
+          else if (loan.fromSourceName) defaultSource = `bank:${loan.fromSourceName}`;
         } else if (fromSrc === 'custom') {
-          const custom = customPaymentHeads.find((c) => c.id === fromSrcCustomId || c.name === fromSrc);
+          const custom = customPaymentHeads.find(
+            (c) => c.id === fromSrcCustomId || c.name === loan.fromSourceName || c.name === fromSrc
+          );
           if (custom) defaultSource = `custom:${custom.name}`;
+          else if (loan.fromSourceName) defaultSource = `custom:${loan.fromSourceName}`;
         } else {
           defaultSource = fromSrc;
         }
@@ -382,13 +391,21 @@ export default function LoanRecordsPage() {
         defaultHolder = fromSrcHolder;
       }
     } else if (loan.type === 'borrow') {
-      if (toSrc && toSrc !== 'outside' && toSrc !== 'immediate_expended') {
+      if (loan.toSourceKey && loan.toSource !== 'outside' && loan.toSource !== 'immediate_expended') {
+        defaultSource = loan.toSourceKey;
+      } else if (toSrc && toSrc !== 'outside' && toSrc !== 'immediate_expended') {
         if (toSrc === 'bank') {
-          const bank = banks.find((b) => b.id === toSrcBankId || b.name === toSrc);
+          const bank = banks.find(
+            (b) => b.id === toSrcBankId || b.name === loan.toSourceName || b.name === toSrc
+          );
           if (bank) defaultSource = `bank:${bank.name}`;
+          else if (loan.toSourceName) defaultSource = `bank:${loan.toSourceName}`;
         } else if (toSrc === 'custom') {
-          const custom = customPaymentHeads.find((c) => c.id === toSrcCustomId || c.name === toSrc);
+          const custom = customPaymentHeads.find(
+            (c) => c.id === toSrcCustomId || c.name === loan.toSourceName || c.name === toSrc
+          );
           if (custom) defaultSource = `custom:${custom.name}`;
+          else if (loan.toSourceName) defaultSource = `custom:${loan.toSourceName}`;
         } else {
           defaultSource = toSrc;
         }
@@ -398,7 +415,15 @@ export default function LoanRecordsPage() {
       }
     }
 
+    const defaultEnvId =
+      loan.type === 'lend'
+        ? loan.fromEnvelopeId || ''
+        : loan.toEnvelopeId || '';
+    const availableAllocs = snapshot?.sourceOwnership?.[defaultSource]?.allocations || [];
+    const matchedEnv = availableAllocs.find((a) => a.id === defaultEnvId);
+
     setSelectedSource(defaultSource);
+    setSelectedEnvelopeId(matchedEnv ? matchedEnv.id : '');
     setSelectedHolder(defaultHolder);
     setProgressDialogOpen(true);
   };
@@ -512,6 +537,14 @@ export default function LoanRecordsPage() {
             : sourceType;
         const holderToSave = selectedHolder === 'Unassigned' ? null : selectedHolder;
 
+        const chosenEnv = selectedEnvelopeId
+          ? (updatedSourceOwnership[sourceKey]?.allocations || []).find(
+              (a) => a.id === selectedEnvelopeId
+            )
+          : undefined;
+        const chosenEnvId = chosenEnv?.id;
+        const chosenEnvName = chosenEnv ? chosenEnv.purpose || chosenEnv.owner : undefined;
+
         if (selectedLoan.type === 'borrow') {
           // 1. Deduct repayment from selectedSource (e.g. Cash wallet)
           applyBalanceDelta(sourceKey, -delta);
@@ -519,8 +552,8 @@ export default function LoanRecordsPage() {
             updatedSourceOwnership,
             sourceKey,
             -delta,
-            sourceKey === origToKey ? selectedLoan.toEnvelopeId : undefined,
-            sourceKey === origToKey ? selectedLoan.toEnvelopeName : undefined
+            chosenEnvId ?? (sourceKey === origToKey ? selectedLoan.toEnvelopeId : undefined),
+            chosenEnvName ?? (sourceKey === origToKey ? selectedLoan.toEnvelopeName : undefined)
           );
 
           if (holderToSave) {
@@ -547,14 +580,14 @@ export default function LoanRecordsPage() {
             );
           }
         } else if (selectedLoan.type === 'lend') {
-          // 1. Return recovered amount to selectedSource (defaults to original fromSource wallet) & restore envelope
+          // 1. Return recovered amount to selectedSource (defaults to original fromSource wallet) & selected envelope
           applyBalanceDelta(sourceKey, delta);
           updatedSourceOwnership = applyWalletAllocationDelta(
             updatedSourceOwnership,
             sourceKey,
             delta,
-            sourceKey === origFromKey ? selectedLoan.fromEnvelopeId : undefined,
-            sourceKey === origFromKey ? selectedLoan.fromEnvelopeName : undefined
+            chosenEnvId ?? (sourceKey === origFromKey ? selectedLoan.fromEnvelopeId : undefined),
+            chosenEnvName ?? (sourceKey === origFromKey ? selectedLoan.fromEnvelopeName : undefined)
           );
 
           if (holderToSave) {
@@ -1412,13 +1445,16 @@ export default function LoanRecordsPage() {
 
             {/* Source Selection */}
             <FormControl fullWidth size="small" sx={{ mt: 1 }}>
-              <InputLabel>Source Account</InputLabel>
+              <InputLabel>
+                {selectedLoan?.type === 'lend' ? 'Deposit Back Into Wallet' : 'Source Account'}
+              </InputLabel>
               <Select
                 value={selectedSource}
-                label="Source Account"
+                label={selectedLoan?.type === 'lend' ? 'Deposit Back Into Wallet' : 'Source Account'}
                 disabled={actionLoading}
                 onChange={(e) => {
                   setSelectedSource(e.target.value);
+                  setSelectedEnvelopeId('');
                   setSelectedHolder('Unassigned');
                 }}
               >
@@ -1429,6 +1465,36 @@ export default function LoanRecordsPage() {
                 ))}
               </Select>
             </FormControl>
+
+            {/* Envelope Selection */}
+            {(() => {
+              const settlementEnvelopes =
+                snapshot?.sourceOwnership?.[selectedSource]?.allocations || [];
+              if (settlementEnvelopes.length === 0) return null;
+              const envLabel =
+                selectedLoan?.type === 'lend' ? 'Deposit Into Envelope' : 'Deduct From Envelope';
+              return (
+                <FormControl fullWidth size="small" sx={{ mt: 1 }}>
+                  <InputLabel>{envLabel}</InputLabel>
+                  <Select
+                    value={selectedEnvelopeId}
+                    label={envLabel}
+                    disabled={actionLoading}
+                    onChange={(e) => setSelectedEnvelopeId(e.target.value)}
+                  >
+                    <MenuItem value="">
+                      <em>Default / Main Envelope</em>
+                    </MenuItem>
+                    {settlementEnvelopes.map((env) => (
+                      <MenuItem key={env.id} value={env.id}>
+                        ✉️ {env.purpose || env.owner || 'Envelope'} (₨
+                        {(Number(env.amount) || 0).toLocaleString()})
+                      </MenuItem>
+                    ))}
+                  </Select>
+                </FormControl>
+              );
+            })()}
 
             {/* Holder Selection (conditional) */}
             {currentHolders.length > 0 && (

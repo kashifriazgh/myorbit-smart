@@ -1,10 +1,10 @@
 'use client';
 
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { motion } from 'framer-motion';
-import { ChevronRight } from 'lucide-react';
-import { resolveExpenseIconKey } from '../ExpenseCategoryIcon';
+import { Check, ChevronRight, X } from 'lucide-react';
+import { ExpenseCategoryIconBadge } from '../ExpenseCategoryIcon';
 
 export type ExpenseAnalyticsCategoryId =
   | 'house_rent'
@@ -29,6 +29,23 @@ export interface ExpenseAnalyticsItem {
   amount: number;
   paidAmount: number;
   paid: boolean;
+  dueDate?: string;
+  sourceType?: 'planned' | 'expenditure';
+  categoryLabel?: string;
+}
+
+export interface ExpensePayEnvelopeOption {
+  id: string;
+  name: string;
+  amount: number;
+  isSpendable: boolean;
+}
+
+export interface ExpensePayWalletOption {
+  id: string;
+  name: string;
+  amount: number;
+  envelopes: ExpensePayEnvelopeOption[];
 }
 
 interface CategoryDef {
@@ -179,6 +196,15 @@ function catOfLabel(id: ExpenseAnalyticsCategoryId): string {
   return DEFAULT_EXPENSE_ANALYTICS_CATEGORIES.find((c) => c.id === id)?.label ?? FALLBACK_CATEGORY.label;
 }
 
+function parseLocalDay(iso?: string): Date | null {
+  if (!iso) return null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso.trim());
+  if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 0, 0, 0, 0);
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0);
+}
+
 interface ExpenseAnalyticsProps {
   expenses: ExpenseAnalyticsItem[];
   income?: number;
@@ -188,6 +214,12 @@ interface ExpenseAnalyticsProps {
   expensesHref?: string;
   loading?: boolean;
   isDark?: boolean;
+  wallets?: ExpensePayWalletOption[];
+  onMarkPaid?: (
+    expense: ExpenseAnalyticsItem,
+    walletId: string,
+    envelopeId: string | null
+  ) => Promise<void> | void;
 }
 
 export default function ExpenseAnalytics({
@@ -198,14 +230,54 @@ export default function ExpenseAnalytics({
   expensesHref = '/finance/expenses',
   loading = false,
   isDark = true,
+  wallets = [],
+  onMarkPaid,
 }: ExpenseAnalyticsProps) {
   const displayRs = (n: number) => (balancesVisible ? formatRs(n) : 'Rs. •••••');
 
-  const { total, paidTotal, pendingTotal, paidPct, upcomingExpenses } = useMemo(() => {
+  const [payingExpense, setPayingExpense] = useState<ExpenseAnalyticsItem | null>(null);
+  const [selectedWalletId, setSelectedWalletId] = useState<string>('');
+  const [selectedEnvelopeId, setSelectedEnvelopeId] = useState<string>('');
+  const [submittingPay, setSubmittingPay] = useState(false);
+
+  const openPayDialog = (e: ExpenseAnalyticsItem) => {
+    const remaining = Math.max(0, e.amount - (e.paidAmount || 0));
+    const preferred =
+      wallets.find((w) => w.amount >= remaining) ||
+      wallets.find((w) => w.amount > 0) ||
+      wallets[0];
+    setSelectedWalletId(preferred?.id || '');
+    const prefEnv =
+      preferred?.envelopes.find((env) => env.isSpendable && env.amount >= remaining) ||
+      preferred?.envelopes.find((env) => env.isSpendable) ||
+      preferred?.envelopes[0];
+    setSelectedEnvelopeId(prefEnv?.id || '');
+    setPayingExpense(e);
+  };
+
+  const activePayWallet = wallets.find((w) => w.id === selectedWalletId) || null;
+  const activePayEnvelopes = activePayWallet?.envelopes || [];
+  const activePayEnvelope =
+    activePayEnvelopes.find((env) => env.id === selectedEnvelopeId) || null;
+  const payRemaining = payingExpense
+    ? Math.max(0, payingExpense.amount - (payingExpense.paidAmount || 0))
+    : 0;
+  const hasSufficientBalance = activePayWallet
+    ? activePayEnvelope
+      ? activePayEnvelope.amount >= payRemaining
+      : activePayWallet.amount >= payRemaining
+    : false;
+
+  const { total, paidTotal, pendingTotal, paidPct, dueSoonItems } = useMemo(() => {
     let tot = 0;
     let paidSum = 0;
 
-    const upcoming: ExpenseAnalyticsItem[] = [];
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const tomorrow = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1);
+
+    const todayList: (ExpenseAnalyticsItem & { dayKind: 'today' | 'tomorrow' })[] = [];
+    const tomorrowList: (ExpenseAnalyticsItem & { dayKind: 'today' | 'tomorrow' })[] = [];
 
     expenses.forEach((e) => {
       const amt = Math.max(0, Number(e.amount) || 0);
@@ -215,23 +287,35 @@ export default function ExpenseAnalytics({
       tot += amt;
       paidSum += paidPortion;
 
-      if (!e.paid) {
-        upcoming.push(e);
+      if (!e.paid && e.dueDate) {
+        const dueDay = parseLocalDay(e.dueDate);
+        if (dueDay) {
+          if (dueDay.getTime() === today.getTime()) {
+            todayList.push({ ...e, dayKind: 'today' });
+          } else if (dueDay.getTime() === tomorrow.getTime()) {
+            tomorrowList.push({ ...e, dayKind: 'tomorrow' });
+          }
+        }
       }
     });
 
+    todayList.sort((a, b) => b.amount - a.amount);
+    tomorrowList.sort((a, b) => b.amount - a.amount);
+
+    const combined =
+      todayList.length >= 5
+        ? todayList.slice(0, 5)
+        : [...todayList, ...tomorrowList].slice(0, 5);
+
     const pendingSum = Math.max(0, tot - paidSum);
     const pPct = tot > 0 ? Math.round((paidSum / tot) * 100) : 0;
-
-    // Sort by remaining amount descending so biggest pending shows first
-    upcoming.sort((a, b) => b.amount - a.amount);
 
     return {
       total: Math.round(tot),
       paidTotal: Math.round(paidSum),
       pendingTotal: Math.round(pendingSum),
       paidPct: pPct,
-      upcomingExpenses: upcoming,
+      dueSoonItems: combined,
     };
   }, [expenses]);
 
@@ -389,88 +473,286 @@ export default function ExpenseAnalytics({
           />
         </div>
 
-        {expenses.length === 0 ? (
-          <div
-            className={`mt-4 rounded-2xl border p-5 text-center text-xs ${
-              isDark
-                ? 'bg-[#282e3d] border-white/10 text-slate-400'
-                : 'bg-slate-50 border-slate-200 text-slate-500'
-            }`}
-          >
-            No expenses recorded for this month yet.{' '}
-            <Link
-              href={expensesHref}
-              className="font-bold text-teal-500 hover:underline"
-            >
-              Add an expense →
-            </Link>
-          </div>
-        ) : upcomingExpenses.length === 0 ? (
-          <div
-            className={`mt-4 rounded-2xl border p-4 text-center text-xs ${
-              isDark
-                ? 'bg-[#282e3d] border-white/10 text-slate-400'
-                : 'bg-slate-50 border-slate-200 text-slate-500'
-            }`}
-          >
-            🎉 All expenses paid for this month!
-          </div>
-        ) : (
-          <div className="mt-4 space-y-1.5">
-            <p className={`text-[11px] font-semibold uppercase tracking-wide ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-              Upcoming — {upcomingExpenses.length} pending
+        <div className="mt-4 space-y-2.5">
+          <div className="flex items-center justify-between gap-2 px-0.5">
+            <p className={`text-xs font-bold uppercase tracking-wider ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
+              Due on today &amp; Tomorrow
             </p>
-            <ul className="space-y-1.5">
-              {upcomingExpenses.map((e) => {
+            {dueSoonItems.length > 0 && (
+              <span
+                className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                  isDark ? 'bg-amber-500/15 text-amber-300' : 'bg-amber-100 text-amber-700'
+                }`}
+              >
+                {dueSoonItems.length} due
+              </span>
+            )}
+          </div>
+
+          {dueSoonItems.length === 0 ? (
+            <div
+              className={`flex flex-col items-center justify-center gap-1.5 rounded-2xl border border-dashed px-4 py-6 text-center ${
+                isDark
+                  ? 'border-emerald-500/25 bg-emerald-950/20 text-emerald-300'
+                  : 'border-emerald-200 bg-emerald-50/70 text-emerald-800'
+              }`}
+            >
+              <span
+                className={`flex h-9 w-9 items-center justify-center rounded-full ${
+                  isDark ? 'bg-emerald-500/20 text-emerald-300' : 'bg-emerald-100 text-emerald-600'
+                }`}
+              >
+                <Check size={18} strokeWidth={2.5} />
+              </span>
+              <p className="text-sm font-semibold">
+                You are all clear for today and tomorrow.
+              </p>
+            </div>
+          ) : (
+            <ul className="space-y-2">
+              {dueSoonItems.map((e) => {
                 const remaining = Math.max(0, e.amount - (e.paidAmount || 0));
+                const isToday = e.dayKind === 'today';
                 return (
                   <li
                     key={e.id}
-                    className={`flex items-center gap-3 rounded-xl px-3 py-2.5 transition-colors ${
-                      isDark ? 'bg-[#282e3d] hover:bg-[#2e3547]' : 'bg-slate-50 hover:bg-slate-100 border border-slate-200'
+                    className={`group flex items-center gap-3 rounded-2xl border p-3 transition-all ${
+                      isToday
+                        ? isDark
+                          ? 'border-rose-500/25 bg-gradient-to-r from-rose-950/35 to-[#282e3d] hover:border-rose-500/45'
+                          : 'border-rose-200/80 bg-gradient-to-r from-rose-50/80 to-white hover:border-rose-300 shadow-xs'
+                        : isDark
+                        ? 'border-white/10 bg-[#282e3d] hover:border-sky-500/35'
+                        : 'border-slate-200/80 bg-white hover:border-sky-200 shadow-xs'
                     }`}
                   >
-                    {(() => {
-                      const iconKey = resolveExpenseIconKey(e.title, e.categoryId);
-                      const DOT_COLORS: Record<string, string> = {
-                        bolt: 'bg-amber-400', flame: 'bg-red-400', droplet: 'bg-cyan-400',
-                        school: 'bg-violet-400', wifi: 'bg-blue-400', home: 'bg-sky-400',
-                        cart: 'bg-emerald-400', pill: 'bg-rose-400', fuel: 'bg-gray-400',
-                        shirt: 'bg-fuchsia-400', film: 'bg-purple-400', landmark: 'bg-orange-400',
-                        heart: 'bg-teal-400', users: 'bg-pink-400', user: 'bg-indigo-400',
-                        receipt: 'bg-slate-400',
-                      };
-                      return (
-                        <span
-                          className={`size-2.5 shrink-0 rounded-full ${DOT_COLORS[iconKey] ?? 'bg-amber-400'}`}
-                        />
-                      );
-                    })()}
-                    <span className={`min-w-0 flex-1 truncate text-sm sm:text-base font-medium ${isDark ? 'text-slate-200' : 'text-slate-700'}`}>
-                      {e.title || catOfLabel(e.categoryId)}
-                    </span>
-                    <span className={`shrink-0 text-sm sm:text-base font-semibold tabular-nums ${isDark ? 'text-amber-300' : 'text-amber-700'}`}>
-                      {balancesVisible
-                        ? `Rs. ${Math.round(remaining).toLocaleString('en-PK')}`
-                        : 'Rs. •••••'}
-                    </span>
+                    {/* Mark-paid checkbox */}
+                    <button
+                      type="button"
+                      onClick={() => openPayDialog(e)}
+                      title="Mark as paid"
+                      aria-label={`Mark ${e.title || catOfLabel(e.categoryId)} as paid`}
+                      className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border-2 transition-all active:scale-90 cursor-pointer ${
+                        isDark
+                          ? 'border-slate-500 bg-transparent text-transparent hover:border-emerald-400 hover:bg-emerald-500/15 hover:text-emerald-300'
+                          : 'border-slate-300 bg-white text-transparent hover:border-emerald-500 hover:bg-emerald-50 hover:text-emerald-600'
+                      }`}
+                    >
+                      <Check size={14} strokeWidth={3} />
+                    </button>
+
+                    <ExpenseCategoryIconBadge
+                      title={e.title}
+                      category={e.categoryLabel || catOfLabel(e.categoryId)}
+                      isDark={isDark}
+                    />
+
+                    <div className="min-w-0 flex-1">
+                      <p className={`truncate text-sm font-bold ${isDark ? 'text-slate-100' : 'text-slate-900'}`}>
+                        {e.title || catOfLabel(e.categoryId)}
+                      </p>
+                      <span
+                        className={`mt-0.5 inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                          isToday
+                            ? isDark
+                              ? 'bg-rose-500/20 text-rose-300'
+                              : 'bg-rose-100 text-rose-700'
+                            : isDark
+                            ? 'bg-sky-500/20 text-sky-300'
+                            : 'bg-sky-100 text-sky-700'
+                        }`}
+                      >
+                        {isToday ? 'Today' : 'Tomorrow'}
+                      </span>
+                    </div>
+
+                    <div className="shrink-0 text-right">
+                      <p
+                        className={`text-sm font-extrabold tabular-nums ${
+                          isToday
+                            ? isDark
+                              ? 'text-rose-300'
+                              : 'text-rose-700'
+                            : isDark
+                            ? 'text-amber-300'
+                            : 'text-amber-700'
+                        }`}
+                      >
+                        {balancesVisible
+                          ? `Rs. ${Math.round(remaining).toLocaleString('en-PK')}`
+                          : 'Rs. •••••'}
+                      </p>
+                    </div>
                   </li>
                 );
               })}
             </ul>
-            {upcomingExpenses.length > 5 && (
-              <Link
-                href={expensesHref}
-                className={`block pt-1 text-center text-[11px] font-semibold hover:underline ${
-                  isDark ? 'text-slate-400 hover:text-slate-200' : 'text-slate-500 hover:text-slate-700'
+          )}
+
+          <Link
+            href={expensesHref}
+            className={`block pt-1 text-center text-[11px] font-semibold hover:underline ${
+              isDark ? 'text-slate-400 hover:text-slate-200' : 'text-slate-500 hover:text-slate-700'
+            }`}
+          >
+            View all expenses →
+          </Link>
+        </div>
+      </div>
+      )}
+
+      {/* ── Mark Paid: Select Wallet & Envelope Dialog ────────────── */}
+      {payingExpense && (
+        <div
+          className="fixed inset-0 z-[1400] flex items-end justify-center bg-black/60 p-4 backdrop-blur-xs sm:items-center"
+          onMouseDown={(ev) => ev.target === ev.currentTarget && !submittingPay && setPayingExpense(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Mark expense as paid"
+        >
+          <div
+            className={`w-full max-w-md rounded-3xl border p-5 shadow-2xl ${
+              isDark ? 'border-white/10 bg-[#1f2430] text-white' : 'border-slate-200 bg-white text-slate-900'
+            }`}
+          >
+            <div className="flex items-start justify-between gap-2 pb-3 border-b border-white/10">
+              <div className="min-w-0">
+                <h3 className="text-base font-extrabold">Mark as Paid</h3>
+                <p className={`truncate text-xs mt-0.5 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                  {payingExpense.title}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => !submittingPay && setPayingExpense(null)}
+                aria-label="Close"
+                className={`rounded-full p-1.5 cursor-pointer ${
+                  isDark ? 'text-slate-400 hover:bg-white/10' : 'text-slate-500 hover:bg-slate-100'
                 }`}
               >
-                View all {upcomingExpenses.length} pending →
-              </Link>
-            )}
+                <X size={17} />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-4">
+              <div
+                className={`rounded-2xl p-3 text-center ${
+                  isDark ? 'bg-emerald-500/10 text-emerald-300' : 'bg-emerald-50 text-emerald-700'
+                }`}
+              >
+                <p className="text-[11px] font-semibold uppercase tracking-wide opacity-80">
+                  Amount to deduct
+                </p>
+                <p className="mt-0.5 text-2xl font-extrabold tabular-nums">
+                  Rs. {Math.round(payRemaining).toLocaleString('en-PK')}
+                </p>
+              </div>
+
+              {/* Wallet picker */}
+              <div>
+                <p className={`mb-1.5 text-xs font-bold ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>
+                  Select Wallet
+                </p>
+                <div className="grid grid-cols-2 gap-2 max-h-40 overflow-y-auto">
+                  {wallets.map((w) => {
+                    const active = w.id === selectedWalletId;
+                    return (
+                      <button
+                        key={w.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedWalletId(w.id);
+                          const nextEnv =
+                            w.envelopes.find((env) => env.isSpendable && env.amount >= payRemaining) ||
+                            w.envelopes.find((env) => env.isSpendable) ||
+                            w.envelopes[0];
+                          setSelectedEnvelopeId(nextEnv?.id || '');
+                        }}
+                        className={`rounded-xl border p-2.5 text-left transition cursor-pointer ${
+                          active
+                            ? isDark
+                              ? 'border-emerald-400 bg-emerald-500/15 text-white'
+                              : 'border-emerald-500 bg-emerald-50 text-emerald-900'
+                            : isDark
+                            ? 'border-white/10 bg-[#282e3d] text-slate-200 hover:border-white/20'
+                            : 'border-slate-200 bg-slate-50 text-slate-800 hover:border-slate-300'
+                        }`}
+                      >
+                        <p className="truncate text-xs font-bold">{w.name}</p>
+                        <p className={`text-[11px] font-semibold tabular-nums ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                          Rs. {Math.round(w.amount).toLocaleString('en-PK')}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Envelope picker */}
+              {activePayEnvelopes.length > 0 && (
+                <div>
+                  <p className={`mb-1.5 text-xs font-bold ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>
+                    Select Envelope
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {activePayEnvelopes.map((env) => {
+                      const active = env.id === selectedEnvelopeId;
+                      return (
+                        <button
+                          key={env.id}
+                          type="button"
+                          onClick={() => setSelectedEnvelopeId(env.id)}
+                          className={`rounded-xl border px-3 py-2 text-left text-xs transition cursor-pointer ${
+                            active
+                              ? isDark
+                                ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                                : 'border-emerald-500 bg-emerald-50 text-emerald-800'
+                              : isDark
+                              ? 'border-white/10 bg-[#282e3d] text-slate-300 hover:border-white/20'
+                              : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
+                          }`}
+                        >
+                          <span className="font-bold">{env.name}</span>
+                          <span className="ml-1.5 opacity-75 tabular-nums">
+                            Rs. {Math.round(env.amount).toLocaleString('en-PK')}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {activePayWallet && !hasSufficientBalance && (
+                <p className="text-xs font-semibold text-rose-500">
+                  Insufficient balance in selected wallet/envelope.
+                </p>
+              )}
+
+              <button
+                type="button"
+                disabled={!activePayWallet || !hasSufficientBalance || submittingPay}
+                onClick={async () => {
+                  if (!payingExpense || !activePayWallet) return;
+                  setSubmittingPay(true);
+                  try {
+                    await onMarkPaid?.(
+                      payingExpense,
+                      activePayWallet.id,
+                      activePayEnvelope ? activePayEnvelope.id : null
+                    );
+                    setPayingExpense(null);
+                  } finally {
+                    setSubmittingPay(false);
+                  }
+                }}
+                className="w-full rounded-2xl bg-emerald-600 py-3 text-sm font-bold text-white shadow-lg transition hover:bg-emerald-500 active:scale-95 disabled:opacity-40 cursor-pointer"
+              >
+                {submittingPay ? 'Saving...' : 'Confirm Paid'}
+              </button>
+            </div>
           </div>
-        )}
-      </div>
+        </div>
       )}
     </div>
   );

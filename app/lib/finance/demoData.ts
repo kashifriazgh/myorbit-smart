@@ -218,11 +218,11 @@ export const DEMO_ANALYTICS_EXPENSES: ExpenseAnalyticsItem[] = [
   { id: 'demo_p4', title: 'Fuel', categoryId: 'transport', amount: 4500, paidAmount: 4500, paid: true },
   { id: 'demo_p5', title: 'Gas Bill', categoryId: 'utilities', amount: 2300, paidAmount: 2300, paid: true },
   // 5 Upcoming (Unpaid)
-  { id: 'demo_u1', title: 'Electricity Bill', categoryId: 'utilities', amount: 8500, paidAmount: 0, paid: false },
-  { id: 'demo_u2', title: 'School Fee', categoryId: 'education', amount: 9000, paidAmount: 0, paid: false },
-  { id: 'demo_u3', title: 'Internet', categoryId: 'mobile_internet', amount: 3500, paidAmount: 0, paid: false },
-  { id: 'demo_u4', title: 'Home Maintenance', categoryId: 'house_rent', amount: 4000, paidAmount: 0, paid: false },
-  { id: 'demo_u5', title: 'Mobile Package', categoryId: 'mobile_internet', amount: 1500, paidAmount: 0, paid: false },
+  { id: 'demo_u1', title: 'Electricity Bill', categoryId: 'utilities', amount: 8500, paidAmount: 0, paid: false, dueDate: localIso(0) },
+  { id: 'demo_u2', title: 'School Fee', categoryId: 'education', amount: 9000, paidAmount: 0, paid: false, dueDate: localIso(1) },
+  { id: 'demo_u3', title: 'Internet', categoryId: 'mobile_internet', amount: 3500, paidAmount: 0, paid: false, dueDate: localIso(3) },
+  { id: 'demo_u4', title: 'Home Maintenance', categoryId: 'house_rent', amount: 4000, paidAmount: 0, paid: false, dueDate: localIso(6) },
+  { id: 'demo_u5', title: 'Mobile Package', categoryId: 'mobile_internet', amount: 1500, paidAmount: 0, paid: false, dueDate: localIso(10) },
 ];
 
 export function getDemoPlannedExpenses(cycleKey?: string): PlannedExpense[] {

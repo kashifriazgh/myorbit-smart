@@ -22,12 +22,14 @@ import {
   serverTimestamp,
   query,
   where,
+  Timestamp,
 } from 'firebase/firestore';
 import type {
   TotalCashSnapshot,
   TransactionSource,
   Bank,
   CustomPaymentHead,
+  LoanRecord,
   WalletAllocation,
   WalletType,
   FundOwnershipState,
@@ -42,11 +44,18 @@ import {
   type WalletItem,
 } from '@/app/components/finance/TotalCashSnapshot';
 import CreateWalletModal from '@/app/components/finance/TotalCashSnapshot/CreateWalletModal';
-import WalletsGrid from '@/app/components/finance/TotalCashSnapshot/WalletsGrid';
 import SmartWalletDetailDialog, {
   type WalletDeleteOptions,
 } from '@/app/components/finance/TotalCashSnapshot/SmartWalletDetailDialog';
 import TransferFunds from '@/app/components/finance/TotalCashSnapshot/TransferFunds';
+import {
+  WalletsHome,
+  toWalletHomeItems,
+  type WalletHomeAction,
+  type WalletHomeLoan,
+  type WalletHomeTransaction,
+  type WalletHomeType,
+} from '@/app/components/finance/TotalCashSnapshot/WalletsHome';
 import { getDemoOverviewData, getDemoWallets } from '@/app/lib/finance/demoData';
 
 const money = (amount: number) => `Rs. ${Number(amount || 0).toLocaleString('en-PK')}`;
@@ -59,6 +68,8 @@ export default function WalletsPage() {
   const [snapshot, setSnapshot] = useState<TotalCashSnapshot | null>(null);
   const [banksList, setBanksList] = useState<Bank[]>([]);
   const [customHeadsList, setCustomHeadsList] = useState<CustomPaymentHead[]>([]);
+  const [loansList, setLoansList] = useState<LoanRecord[]>([]);
+  const [cashTxns, setCashTxns] = useState<Array<Record<string, unknown> & { id: string }>>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [balancesVisible, setBalancesVisible] = useState(true);
@@ -118,10 +129,35 @@ export default function WalletsPage() {
       setLoading(false);
     });
 
+    const unsubLoans = onSnapshot(
+      query(collection(db, 'loans'), where('userId', '==', user.uid)),
+      (snap) => {
+        setLoansList(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<LoanRecord, 'id'>) })));
+      }
+    );
+
+    const unsubTxns = onSnapshot(
+      query(collection(db, 'cashTransactions'), where('userId', '==', user.uid)),
+      (snap) => {
+        const list: Array<Record<string, unknown> & { id: string }> = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Record<string, unknown>),
+        }));
+        list.sort((a, b) => {
+          const toMs = (v: unknown) =>
+            v instanceof Timestamp ? v.toMillis() : v ? new Date(v as string).getTime() : 0;
+          return toMs(b.createdAt) - toMs(a.createdAt);
+        });
+        setCashTxns(list);
+      }
+    );
+
     return () => {
       unsubBanks();
       unsubHeads();
       unsubSnap();
+      unsubLoans();
+      unsubTxns();
     };
   }, [user?.uid]);
 
@@ -1176,13 +1212,350 @@ export default function WalletsPage() {
               No wallets found. Tap &quot;New Wallet&quot; to add one.
             </div>
           ) : (
-            <WalletsGrid
-              wallets={filteredWallets}
-              totalBalance={totalMoney}
-              balancesVisible={balancesVisible}
+            <WalletsHome
+              wallets={toWalletHomeItems(filteredWallets)}
+              loansGiven={loansList
+                .filter((l) => !l.isSettled && l.type === 'lend' && l.fromSourceKey && l.id)
+                .map((l): WalletHomeLoan => {
+                  const amt = Number(l.amount) || 0;
+                  const paid = Number(l.paidAmount) || 0;
+                  return {
+                    id: l.id!,
+                    counterparty: l.counterparty || 'Unknown',
+                    amount: amt,
+                    paidAmount: paid,
+                    remaining: Math.max(0, amt - paid),
+                    note: l.note || l.notes || '',
+                    fromWalletKey: l.fromSourceKey || '',
+                    fromEnvelopeId: l.fromEnvelopeId || null,
+                    fromEnvelopeName: l.fromEnvelopeName || null,
+                  };
+                })
+                .filter((l) => l.remaining > 0)}
+              transactions={cashTxns.map((tx): WalletHomeTransaction => {
+                const src = String(tx.source || '');
+                const bName = (tx.BankName || tx.bankName) as string | undefined;
+                const cName = (tx.customPaymentHeadName || tx.customName) as string | undefined;
+                const toSrc = String(tx.toSource || '');
+                const toBName = tx.toBankName as string | undefined;
+                const toCName = tx.toCustomPaymentHeadName as string | undefined;
+                const resolveKey = (s: string, b?: string, c?: string) =>
+                  s === 'bank' && b ? `bank:${b}` : s === 'custom' && c ? `custom:${c}` : s;
+                const wIds: string[] = [];
+                const primaryKey = resolveKey(src, bName, cName);
+                if (primaryKey) wIds.push(primaryKey);
+                if (toSrc) {
+                  const destKey = resolveKey(toSrc, toBName, toCName);
+                  if (destKey && !wIds.includes(destKey)) wIds.push(destKey);
+                }
+                const txType = String(tx.type || '');
+                const tone: WalletHomeTransaction['tone'] =
+                  txType === 'add'
+                    ? 'in'
+                    : txType === 'deduct'
+                    ? 'out'
+                    : txType === 'transfer'
+                    ? 'move'
+                    : 'edit';
+                const amt = Number(tx.amount) || 0;
+                const verb =
+                  txType === 'add'
+                    ? 'Added'
+                    : txType === 'deduct'
+                    ? 'Deducted'
+                    : txType === 'transfer'
+                    ? 'Moved'
+                    : 'Updated';
+                const noteText = tx.note ? ` · ${String(tx.note)}` : '';
+                const created = tx.createdAt;
+                const atIso =
+                  created instanceof Timestamp
+                    ? created.toDate().toISOString()
+                    : created
+                    ? new Date(created as string).toISOString()
+                    : new Date().toISOString();
+                return {
+                  id: tx.id,
+                  walletIds: wIds,
+                  tone,
+                  text: `${verb} Rs ${Math.round(amt).toLocaleString('en-US')}${noteText}`,
+                  at: atIso,
+                };
+              })}
               isDark={isDark}
-              onWalletClick={(w) => setActiveWalletId(w.id)}
-              onMenuClick={(w) => setActiveWalletId(w.id)}
+              hideAmounts={!balancesVisible}
+              showSummary={true}
+              showHistory={true}
+              onAction={async (action: WalletHomeAction) => {
+                if (!user?.uid || !snapshot) return;
+                const findWallet = (wId: string) => walletsList.find((w) => w.id === wId);
+                if (action.type === 'add') {
+                  const w = findWallet(action.walletId);
+                  if (!w) return;
+                  const env = action.envelopeId
+                    ? w.allocations?.find((a) => a.id === action.envelopeId)
+                    : undefined;
+                  await handleAddMoney(
+                    action.amount,
+                    w.sourceType,
+                    false,
+                    undefined,
+                    w.bankName,
+                    undefined,
+                    w.customName,
+                    action.note || undefined,
+                    undefined,
+                    env ? { envelopeId: env.id, envelopeName: env.purpose || env.owner } : undefined
+                  );
+                } else if (action.type === 'deduct') {
+                  const w = findWallet(action.walletId);
+                  if (!w) return;
+                  const env = action.envelopeId
+                    ? w.allocations?.find((a) => a.id === action.envelopeId)
+                    : undefined;
+                  if (action.isLoan && action.counterparty) {
+                    await handleDeductMoney(
+                      action.amount,
+                      w.sourceType,
+                      undefined,
+                      w.bankName,
+                      false,
+                      undefined,
+                      w.customName,
+                      action.note || `Loan given to ${action.counterparty}`,
+                      undefined,
+                      {
+                        eventType: 'loan_given',
+                        envelopeId: env?.id,
+                        envelopeName: env ? env.purpose || env.owner : undefined,
+                      }
+                    );
+                    await addDoc(collection(db, 'loans'), {
+                      userId: user.uid,
+                      type: 'lend',
+                      amount: action.amount,
+                      paidAmount: 0,
+                      counterparty: action.counterparty,
+                      isSettled: false,
+                      note: action.note || '',
+                      fromSource: w.sourceType,
+                      fromSourceName: w.name,
+                      fromSourceKey: w.id,
+                      fromEnvelopeId: env?.id || null,
+                      fromEnvelopeName: env ? env.purpose || env.owner : null,
+                      toSource: 'outside',
+                      toSourceName: action.counterparty,
+                      createdAt: serverTimestamp(),
+                    });
+                    return;
+                  }
+                  await handleDeductMoney(
+                    action.amount,
+                    w.sourceType,
+                    undefined,
+                    w.bankName,
+                    false,
+                    undefined,
+                    w.customName,
+                    action.label,
+                    undefined,
+                    env ? { envelopeId: env.id, envelopeName: env.purpose || env.owner } : undefined
+                  );
+                } else if (action.type === 'move') {
+                  const fromW = findWallet(action.from.walletId);
+                  const toW = findWallet(action.to.walletId);
+                  if (!fromW || !toW) return;
+                  const fromEnv = action.from.envelopeId
+                    ? fromW.allocations?.find((a) => a.id === action.from.envelopeId)
+                    : undefined;
+                  const toEnv = action.to.envelopeId
+                    ? toW.allocations?.find((a) => a.id === action.to.envelopeId)
+                    : undefined;
+                  if (fromW.id === toW.id) {
+                    const nextAllocs = (fromW.allocations || []).map((a) => {
+                      if (fromEnv && a.id === fromEnv.id)
+                        return { ...a, amount: Math.max(0, (Number(a.amount) || 0) - action.amount) };
+                      if (toEnv && a.id === toEnv.id)
+                        return { ...a, amount: (Number(a.amount) || 0) + action.amount };
+                      return a;
+                    });
+                    const nextRes = nextAllocs
+                      .filter((a) => a.fundState && a.fundState !== 'spendable')
+                      .reduce((s, a) => s + (Number(a.amount) || 0), 0);
+                    await handleUpdateWalletSettings(
+                      fromW.id,
+                      nextAllocs,
+                      nextRes,
+                      fromW.owner,
+                      fromW.hasOwnThisMoney,
+                      fromW.holderName
+                    );
+                    return;
+                  }
+                  await handleTransferFunds(
+                    action.amount,
+                    fromW.sourceType,
+                    fromW.bankName,
+                    fromW.customName,
+                    undefined,
+                    toW.sourceType,
+                    toW.bankName,
+                    toW.customName,
+                    undefined,
+                    `Moved from ${fromW.name} to ${toW.name}`,
+                    {
+                      fromEnvelopeId: fromEnv?.id,
+                      fromEnvelopeName: fromEnv ? fromEnv.purpose || fromEnv.owner : undefined,
+                      fromFundState: fromEnv?.fundState,
+                      toEnvelopeId: toEnv?.id,
+                      toEnvelopeName: toEnv ? toEnv.purpose || toEnv.owner : undefined,
+                      toFundState: toEnv?.fundState,
+                    }
+                  );
+                } else if (action.type === 'typeOwner') {
+                  const w = findWallet(action.walletId);
+                  if (!w) return;
+                  const toStatus = (t: WalletHomeType): WalletAllocation['availabilityStatus'] =>
+                    t === 'amanat' ? 'external' : t === 'savings' ? 'savings' : t === 'reserved' ? 'reserved' : 'available';
+                  const nextAllocs = (w.allocations || []).map((a) => {
+                    const isTarget =
+                      action.scope === 'wallet' ||
+                      (action.envelopeId ? a.id === action.envelopeId : a.id.startsWith('default_'));
+                    if (!isTarget) return a;
+                    return {
+                      ...a,
+                      owner: action.owner,
+                      fundState: action.amountType,
+                      availabilityStatus: toStatus(action.amountType),
+                      reservedAmount: action.amountType === 'spendable' ? 0 : Number(a.amount) || 0,
+                    };
+                  });
+                  const nextRes = nextAllocs
+                    .filter((a) => a.fundState && a.fundState !== 'spendable')
+                    .reduce((s, a) => s + (Number(a.amount) || 0), 0);
+                  await handleUpdateWalletSettings(
+                    w.id,
+                    nextAllocs,
+                    nextRes,
+                    action.scope === 'wallet' ? action.owner : w.owner,
+                    action.scope === 'wallet' ? action.amountType !== 'amanat' : w.hasOwnThisMoney,
+                    w.holderName
+                  );
+                } else if (action.type === 'newEnvelope') {
+                  const w = findWallet(action.walletId);
+                  if (!w) return;
+                  const toStatus = (t: WalletHomeType): WalletAllocation['availabilityStatus'] =>
+                    t === 'amanat' ? 'external' : t === 'savings' ? 'savings' : t === 'reserved' ? 'reserved' : 'available';
+                  const nextAllocs: WalletAllocation[] = [
+                    ...(w.allocations || []),
+                    {
+                      id: action.envelopeId,
+                      owner: action.owner,
+                      purpose: action.name,
+                      amount: action.fill,
+                      fundState: action.amountType,
+                      availabilityStatus: toStatus(action.amountType),
+                      reservedAmount: action.amountType === 'spendable' ? 0 : action.fill,
+                    },
+                  ];
+                  const nextRes = nextAllocs
+                    .filter((a) => a.fundState && a.fundState !== 'spendable')
+                    .reduce((s, a) => s + (Number(a.amount) || 0), 0);
+                  await handleUpdateWalletSettings(
+                    w.id,
+                    nextAllocs,
+                    nextRes,
+                    w.owner,
+                    w.hasOwnThisMoney,
+                    w.holderName
+                  );
+                } else if (action.type === 'newWallet') {
+                  const cleanName = action.name.trim();
+                  if (!cleanName) return;
+                  const isBank = action.kind === 'bank';
+                  await addDoc(collection(db, isBank ? 'banks' : 'customPaymentHeads'), {
+                    userId: user.uid,
+                    name: cleanName,
+                    createdAt: serverTimestamp(),
+                  });
+                  const key = isBank ? `bank:${cleanName}` : `custom:${cleanName}`;
+                  const updatedSources: TotalCashSnapshot['sources'] = {
+                    in_hand: snapshot.sources.in_hand ?? 0,
+                    easypaisa: snapshot.sources.easypaisa ?? 0,
+                    jazzcash: snapshot.sources.jazzcash ?? 0,
+                    other: snapshot.sources.other ?? 0,
+                    bank: { ...(snapshot.sources.bank || {}) },
+                    custom: { ...(snapshot.sources.custom || {}) },
+                  };
+                  if (isBank) updatedSources.bank[cleanName] = action.amount;
+                  else updatedSources.custom[cleanName] = action.amount;
+                  const toStatus = (t: WalletHomeType): WalletAllocation['availabilityStatus'] =>
+                    t === 'amanat' ? 'external' : t === 'savings' ? 'savings' : t === 'reserved' ? 'reserved' : 'available';
+                  const updatedOwnership = {
+                    ...(snapshot.sourceOwnership || {}),
+                    [key]: {
+                      hasOwnThisMoney: action.amountType !== 'amanat',
+                      ownerName: action.amountType === 'amanat' ? action.owner : '',
+                      isLocked: false,
+                      isVirtual: action.kind === 'virtual',
+                      reservedAmount: action.amountType === 'spendable' ? 0 : action.amount,
+                      allocations: [
+                        {
+                          id: `default_${key}`,
+                          owner: action.owner,
+                          purpose: cleanName,
+                          amount: action.amount,
+                          fundState: action.amountType,
+                          availabilityStatus: toStatus(action.amountType),
+                          reservedAmount: action.amountType === 'spendable' ? 0 : action.amount,
+                        },
+                      ],
+                    },
+                  };
+                  const updatedSnapshot: TotalCashSnapshot = {
+                    ...snapshot,
+                    sources: updatedSources,
+                    sourceOwnership: updatedOwnership,
+                    totalAmount: computeTotalAmount({
+                      ...snapshot,
+                      sources: updatedSources,
+                      sourceOwnership: updatedOwnership,
+                    }),
+                    updatedAt: new Date(),
+                  };
+                  await setDoc(doc(db, 'totalCashSnapshots', user.uid), {
+                    ...updatedSnapshot,
+                    updatedAt: serverTimestamp(),
+                  });
+                  setSnapshot(updatedSnapshot);
+                }
+              }}
+              onReturnLoan={async (loan) => {
+                if (!user?.uid || !snapshot) return;
+                const w = walletsList.find((item) => item.id === loan.fromWalletKey);
+                if (!w) return;
+                await handleAddMoney(
+                  loan.remaining,
+                  w.sourceType,
+                  false,
+                  undefined,
+                  w.bankName,
+                  undefined,
+                  w.customName,
+                  `Loan returned by ${loan.counterparty}`,
+                  undefined,
+                  {
+                    eventType: 'loan_repayment',
+                    envelopeId: loan.fromEnvelopeId || undefined,
+                    envelopeName: loan.fromEnvelopeName || undefined,
+                  }
+                );
+                await setDoc(
+                  doc(db, 'loans', loan.id),
+                  { isSettled: true, paidAmount: loan.amount, updatedAt: serverTimestamp() },
+                  { merge: true }
+                );
+              }}
             />
           )}
         </div>

@@ -61,6 +61,7 @@ import {
 import {
   PlannedExpense,
   Expenditure,
+  LoanRecord,
   TotalCashSnapshot,
   TransactionSource,
 } from '@/app/lib/interface';
@@ -278,6 +279,15 @@ export default function ExpensesPage() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [plannedList, setPlannedList] = useState<PlannedExpense[]>([]);
   const [expendituresList, setExpendituresList] = useState<Expenditure[]>([]);
+  const [loansList, setLoansList] = useState<LoanRecord[]>([]);
+  const [includingLoanId, setIncludingLoanId] = useState<string | null>(null);
+  const [shiftDatesPrompt, setShiftDatesPrompt] = useState<{
+    oldDay: number;
+    newDay: number;
+    delta: number;
+    count: number;
+  } | null>(null);
+  const [shiftingDates, setShiftingDates] = useState(false);
   const [snapshot, setSnapshot] = useState<TotalCashSnapshot | null>(null);
   const [snapshotDocId, setSnapshotDocId] = useState<string | null>(null);
 
@@ -408,9 +418,13 @@ export default function ExpensesPage() {
         collection(db, 'totalCashSnapshots'),
         where('userId', '==', user.uid),
       );
+      const qLoans = query(
+        collection(db, 'loans'),
+        where('userId', '==', user.uid),
+      );
 
-      const [snapPlanned, snapExp, docSnap] = await withTimeout(
-        Promise.all([getDocs(qPlanned), getDocs(qExp), getDocs(qSnap)]),
+      const [snapPlanned, snapExp, docSnap, snapLoans] = await withTimeout(
+        Promise.all([getDocs(qPlanned), getDocs(qExp), getDocs(qSnap), getDocs(qLoans)]),
         FETCH_TIMEOUT_MS,
         'The server is taking too long to respond. Please check your internet connection and try again.',
       );
@@ -426,6 +440,12 @@ export default function ExpensesPage() {
         ...(d.data() as Omit<Expenditure, 'id'>),
       }));
       setExpendituresList(eList);
+
+      const lList: LoanRecord[] = snapLoans.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<LoanRecord, 'id'>),
+      }));
+      setLoansList(lList);
 
       if (!docSnap.empty) {
         setSnapshot(docSnap.docs[0].data() as TotalCashSnapshot);
@@ -864,14 +884,24 @@ export default function ExpensesPage() {
       }
 
       if (monthAmt > 0) {
-        paidTotal += resolveExpensePaidInCycle(
-          p,
-          monthAmt,
-          activeCycleKey,
-          cycleStart,
-          cycleEnd,
-          isCurrentMonth,
-        );
+        // Match exact getCyclePaymentState logic used by Homepage ExpenseAnalytics
+        const cycleState = getCyclePaymentState(p, activeCycleKey, isCurrentMonth);
+        if (cycleState.paymentStatus === 'paid') {
+          paidTotal += monthAmt;
+        } else {
+          const rawCyclePaid = resolveExpensePaidInCycle(
+            p,
+            monthAmt,
+            activeCycleKey,
+            cycleStart,
+            cycleEnd,
+            isCurrentMonth,
+          );
+          paidTotal += Math.min(
+            monthAmt,
+            Math.max(rawCyclePaid, Number(cycleState.actualPaidAmount) || 0),
+          );
+        }
       }
     });
 
@@ -891,17 +921,7 @@ export default function ExpensesPage() {
         }
       }
       if (monthAmt > 0 && e.isPaid) {
-        const paidDate =
-          (e as { paidDate?: string; paidAt?: string }).paidDate ||
-          (e as { paidDate?: string; paidAt?: string }).paidAt ||
-          e.dueDate;
-        if (
-          paidDate
-            ? isDateInBudgetCycle(paidDate, cycleStart, cycleEnd)
-            : isCurrentMonth
-        ) {
-          paidTotal += monthAmt;
-        }
+        paidTotal += monthAmt;
       }
     });
 
@@ -922,7 +942,169 @@ export default function ExpensesPage() {
     activeMonth,
     activeCycleKey,
     itemMatchesMonth,
+    getCyclePaymentState,
   ]);
+
+  // Loans due in the currently viewed budget cycle that aren't yet added as an expense
+  const dueLoansInMonth = useMemo(() => {
+    const linkedIds = new Set(
+      plannedList
+        .map((p) => (p as PlannedExpense & { linkedLoanId?: string }).linkedLoanId)
+        .filter((id): id is string => Boolean(id)),
+    );
+    return loansList
+      .filter((l) => {
+        if (l.isSettled || l.type !== 'borrow' || !l.id) return false;
+        if (linkedIds.has(l.id)) return false;
+        const rem = Math.max(0, (Number(l.amount) || 0) - (Number(l.paidAmount) || 0));
+        if (rem <= 0) return false;
+        if (!l.dueDate) return false;
+        return isDateInBudgetCycle(l.dueDate, activeMonth.startDate, activeMonth.endDate);
+      })
+      .map((l) => ({
+        loan: l,
+        remaining: Math.max(0, (Number(l.amount) || 0) - (Number(l.paidAmount) || 0)),
+        dueIso: (() => {
+          const dt =
+            l.dueDate instanceof Timestamp
+              ? l.dueDate.toDate()
+              : new Date(l.dueDate as Date);
+          return toLocalIsoDate(dt);
+        })(),
+      }));
+  }, [loansList, plannedList, activeMonth.startDate, activeMonth.endDate]);
+
+  // One-tap include a due loan into the expense list for the active month
+  const handleIncludeLoanAsExpense = async (entry: {
+    loan: LoanRecord;
+    remaining: number;
+    dueIso: string;
+  }) => {
+    if (!user?.uid || !entry.loan.id || includingLoanId) return;
+    setIncludingLoanId(entry.loan.id);
+    try {
+      const payload: Omit<PlannedExpense, 'id'> & {
+        linkedLoanId: string;
+        linkedLoanReturnKey?: string;
+        linkedLoanReturnEnvelopeId?: string;
+        linkedLoanCounterparty?: string;
+      } = {
+        userId: user.uid,
+        title: `Loan: ${entry.loan.counterparty || 'Repayment'}`,
+        category: 'Loans',
+        expectedAmount: entry.remaining,
+        actualPaidAmount: 0,
+        paymentStatus: 'pending',
+        expenseType: 'one_time',
+        priority: 'essential',
+        recurrence: 'one_time',
+        frequency: 'one_time',
+        dueDate: entry.dueIso,
+        dueDates: [entry.dueIso],
+        monthlyDueDates: [toMonthlyDueDateEntry(activeCycleKey, entry.dueIso)],
+        payments: [],
+        notes: entry.loan.note || `Linked to loan from ${entry.loan.counterparty}`,
+        createdAt: new Date(),
+        linkedLoanId: entry.loan.id,
+        linkedLoanCounterparty: entry.loan.counterparty,
+        ...(entry.loan.fromSource &&
+        entry.loan.fromSource !== 'outside' &&
+        entry.loan.fromSourceKey
+          ? {
+              linkedLoanReturnKey: entry.loan.fromSourceKey,
+              ...(entry.loan.fromEnvelopeId
+                ? { linkedLoanReturnEnvelopeId: entry.loan.fromEnvelopeId }
+                : {}),
+            }
+          : {}),
+      };
+      const ref = await addDoc(collection(db, 'plannedExpenses'), {
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+      setPlannedList((prev) => [{ id: ref.id, ...payload }, ...prev]);
+    } catch (err) {
+      console.error('Failed to include loan as expense:', err);
+      setActionError('Could not add loan as expense. Please try again.');
+    } finally {
+      setIncludingLoanId(null);
+    }
+  };
+
+  // Wrapper around updateBudgetStartDay that prompts to shift existing expense due dates
+  const handleBudgetStartDayChange = async (newDay: number): Promise<boolean> => {
+    const oldDay = budgetStartDay;
+    const ok = await updateBudgetStartDay(newDay);
+    if (!ok || newDay === oldDay) return ok;
+
+    const datedCount = plannedList.filter((p) => Boolean(p.dueDate)).length;
+    if (datedCount > 0) {
+      const delta = newDay - oldDay;
+      setShiftDatesPrompt({ oldDay, newDay, delta, count: datedCount });
+    }
+    return true;
+  };
+
+  const handleConfirmShiftExpenseDates = async () => {
+    if (!shiftDatesPrompt || shiftingDates) return;
+    setShiftingDates(true);
+    try {
+      const shiftIso = (iso: string, delta: number): string => {
+        const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso.trim());
+        if (!m) return iso;
+        const dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + delta);
+        return toLocalIsoDate(dt);
+      };
+
+      const { delta } = shiftDatesPrompt;
+      const updates: PlannedExpense[] = [];
+
+      for (const p of plannedList) {
+        if (!p.id || !p.dueDate) {
+          updates.push(p);
+          continue;
+        }
+        const baseIso =
+          typeof p.dueDate === 'string'
+            ? p.dueDate.slice(0, 10)
+            : toLocalIsoDate(
+                p.dueDate instanceof Timestamp
+                  ? p.dueDate.toDate()
+                  : new Date(p.dueDate),
+              );
+        const nextDue = shiftIso(baseIso, delta);
+        const nextDueDates = Array.isArray(p.dueDates)
+          ? p.dueDates.map((d) => shiftIso(d, delta))
+          : undefined;
+        const nextMonthly = Array.isArray(p.monthlyDueDates)
+          ? p.monthlyDueDates.map((entry) => ({
+              ...entry,
+              ...toMonthlyDueDateEntry(entry.monthKey, shiftIso(entry.date, delta)),
+            }))
+          : undefined;
+
+        const patch: Record<string, unknown> = { dueDate: nextDue };
+        if (nextDueDates) patch.dueDates = nextDueDates;
+        if (nextMonthly) patch.monthlyDueDates = nextMonthly;
+
+        await updateDoc(doc(db, 'plannedExpenses', p.id), patch);
+        updates.push({
+          ...p,
+          dueDate: nextDue,
+          ...(nextDueDates ? { dueDates: nextDueDates } : {}),
+          ...(nextMonthly ? { monthlyDueDates: nextMonthly } : {}),
+        });
+      }
+
+      setPlannedList(updates);
+      setShiftDatesPrompt(null);
+    } catch (err) {
+      console.error('Failed to shift expense due dates:', err);
+      setActionError('Failed to shift expense dates. Please try again.');
+    } finally {
+      setShiftingDates(false);
+    }
+  };
 
   // Filtered List (scoped to selected month; expenses without a date appear at the end)
   const filteredList = useMemo(() => {
@@ -1720,6 +1902,79 @@ export default function ExpensesPage() {
           firestoreUpdate,
         );
 
+        // Sync back to Loans collection if this expense was included from a due loan
+        const linkedLoanId = (
+          payingItem as PlannedExpense & { linkedLoanId?: string }
+        ).linkedLoanId;
+        if (linkedLoanId) {
+          const linkedLoan = loansList.find((l) => l.id === linkedLoanId);
+          if (linkedLoan) {
+            const nextLoanPaid = Math.min(
+              Number(linkedLoan.amount) || 0,
+              (Number(linkedLoan.paidAmount) || 0) + amt,
+            );
+            const settled = nextLoanPaid >= (Number(linkedLoan.amount) || 0);
+            await updateDoc(doc(db, 'loans', linkedLoanId), {
+              paidAmount: nextLoanPaid,
+              isSettled: settled,
+              updatedAt: serverTimestamp(),
+            });
+            setLoansList((prev) =>
+              prev.map((l) =>
+                l.id === linkedLoanId
+                  ? { ...l, paidAmount: nextLoanPaid, isSettled: settled }
+                  : l,
+              ),
+            );
+            // If loan originally came from an own wallet (not third-party), return money to that wallet
+            const returnKey = (
+              payingItem as PlannedExpense & { linkedLoanReturnKey?: string }
+            ).linkedLoanReturnKey;
+            const returnEnvId = (
+              payingItem as PlannedExpense & { linkedLoanReturnEnvelopeId?: string }
+            ).linkedLoanReturnEnvelopeId;
+            if (returnKey && snapshot && snapshotDocId && returnKey !== payWalletKey) {
+              const retSources: TotalCashSnapshot['sources'] = {
+                in_hand: snapshot.sources.in_hand ?? 0,
+                easypaisa: snapshot.sources.easypaisa ?? 0,
+                jazzcash: snapshot.sources.jazzcash ?? 0,
+                other: snapshot.sources.other ?? 0,
+                bank: { ...(snapshot.sources.bank || {}) },
+                custom: { ...(snapshot.sources.custom || {}) },
+              };
+              if (returnKey === 'in_hand') retSources.in_hand += amt;
+              else if (returnKey === 'easypaisa') retSources.easypaisa += amt;
+              else if (returnKey === 'jazzcash') retSources.jazzcash += amt;
+              else if (returnKey === 'other') retSources.other += amt;
+              else if (returnKey.startsWith('bank:')) {
+                const rn = returnKey.slice(5);
+                retSources.bank[rn] = (retSources.bank[rn] ?? 0) + amt;
+              } else if (returnKey.startsWith('custom:')) {
+                const rn = returnKey.slice(7);
+                retSources.custom[rn] = (retSources.custom[rn] ?? 0) + amt;
+              }
+              const retOwnership = returnEnvId
+                ? applyWalletAllocationDelta(
+                    snapshot.sourceOwnership,
+                    returnKey,
+                    amt,
+                    returnEnvId,
+                  )
+                : snapshot.sourceOwnership;
+              await updateDoc(doc(db, 'totalCashSnapshots', snapshotDocId), {
+                sources: retSources,
+                sourceOwnership: retOwnership || {},
+                totalAmount: computeTotalAmount({
+                  ...snapshot,
+                  sources: retSources,
+                  sourceOwnership: retOwnership,
+                }),
+                updatedAt: serverTimestamp(),
+              });
+            }
+          }
+        }
+
         setPlannedList((prev) =>
           prev.map((item) =>
             item.id === payingItem.id
@@ -1963,12 +2218,65 @@ export default function ExpensesPage() {
             </div>
             <BudgetStartDayPickerBody
               currentDay={budgetStartDay}
-              onSave={updateBudgetStartDay}
+              onSave={handleBudgetStartDayChange}
               saving={savingBudgetStartDay}
               isDark={isDark}
               compact
               onClose={() => setShowCycleSettings(false)}
             />
+          </div>
+        )}
+
+        {/* One-tap include banner for loans due in the currently viewed month */}
+        {dueLoansInMonth.length > 0 && (
+          <div
+            className={`mb-4 rounded-2xl border p-3.5 ${
+              isDark
+                ? 'border-amber-500/30 bg-amber-500/10'
+                : 'border-amber-200 bg-amber-50/90'
+            }`}
+          >
+            <p
+              className={`mb-2 text-xs font-bold uppercase tracking-wider ${
+                isDark ? 'text-amber-300' : 'text-amber-800'
+              }`}
+            >
+              Loans due in {activeMonth.name} ({dueLoansInMonth.length})
+            </p>
+            <div className="space-y-2">
+              {dueLoansInMonth.map((entry) => (
+                <div
+                  key={entry.loan.id}
+                  className={`flex items-center justify-between gap-3 rounded-xl border px-3 py-2.5 ${
+                    isDark
+                      ? 'border-white/10 bg-[#1f2430]'
+                      : 'border-amber-200/70 bg-white'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-bold">
+                      {entry.loan.counterparty || 'Loan Repayment'}
+                    </p>
+                    <p
+                      className={`text-xs tabular-nums ${
+                        isDark ? 'text-slate-400' : 'text-slate-500'
+                      }`}
+                    >
+                      Rs {Math.round(entry.remaining).toLocaleString('en-PK')} • Due{' '}
+                      {formatShortDate(entry.dueIso)}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={includingLoanId === entry.loan.id}
+                    onClick={() => handleIncludeLoanAsExpense(entry)}
+                    className="shrink-0 rounded-xl bg-amber-500 px-3 py-1.5 text-xs font-bold text-white shadow-sm transition hover:bg-amber-600 active:scale-95 disabled:opacity-50 cursor-pointer"
+                  >
+                    {includingLoanId === entry.loan.id ? 'Adding...' : '+ Include'}
+                  </button>
+                </div>
+              ))}
+            </div>
           </div>
         )}
 
@@ -3134,21 +3442,6 @@ export default function ExpensesPage() {
                 patch.type === 'One-Time' ? 'one_time' : 'recurring';
               firestorePatch.expenseType = nextType;
               localPatch.expenseType = nextType;
-              if (nextType === 'one_time') {
-                firestorePatch.frequency = 'one_time';
-                firestorePatch.recurrence = 'one_time';
-                localPatch.frequency = 'one_time';
-                localPatch.recurrence = 'one_time';
-              } else if (
-                !detailItem.frequency ||
-                detailItem.frequency === 'one_time' ||
-                detailItem.recurrence === 'one_time'
-              ) {
-                firestorePatch.frequency = 'monthly';
-                firestorePatch.recurrence = 'monthly';
-                localPatch.frequency = 'monthly';
-                localPatch.recurrence = 'monthly';
-              }
             }
 
             if (patch.frequency !== undefined) {
@@ -3774,6 +4067,66 @@ export default function ExpensesPage() {
             </Dialog>
           );
         })()}
+
+      {/* Shift Expense Due Dates Confirmation Modal */}
+      {shiftDatesPrompt && (
+        <Dialog
+          open={Boolean(shiftDatesPrompt)}
+          onClose={() => !shiftingDates && setShiftDatesPrompt(null)}
+          PaperProps={{
+            sx: {
+              borderRadius: 4,
+              backgroundColor: isDark ? '#1e293b' : '#ffffff',
+              color: isDark ? '#f8fafc' : '#0f172a',
+              maxWidth: 420,
+              width: '100%',
+            },
+          }}
+        >
+          <DialogTitle sx={{ fontWeight: 800, fontSize: 17 }}>
+            Shift existing expense dates?
+          </DialogTitle>
+          <DialogContent>
+            <p className={`text-sm ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
+              You changed the starting day of the month from{' '}
+              <strong>{shiftDatesPrompt.oldDay}</strong> to{' '}
+              <strong>{shiftDatesPrompt.newDay}</strong>. Do you want to shift your{' '}
+              <strong>{shiftDatesPrompt.count}</strong> existing expense due date
+              {shiftDatesPrompt.count === 1 ? '' : 's'} by{' '}
+              <strong>
+                {shiftDatesPrompt.delta > 0
+                  ? `+${shiftDatesPrompt.delta}`
+                  : shiftDatesPrompt.delta}{' '}
+                day{Math.abs(shiftDatesPrompt.delta) === 1 ? '' : 's'}
+              </strong>{' '}
+              to keep the same offset from day {shiftDatesPrompt.newDay}?
+            </p>
+          </DialogContent>
+          <DialogActions sx={{ px: 3, pb: 2.5 }}>
+            <Button
+              onClick={() => setShiftDatesPrompt(null)}
+              disabled={shiftingDates}
+              sx={{ textTransform: 'none', color: isDark ? '#94a3b8' : '#64748b' }}
+            >
+              Keep as is
+            </Button>
+            <Button
+              onClick={handleConfirmShiftExpenseDates}
+              disabled={shiftingDates}
+              variant="contained"
+              sx={{
+                backgroundColor: '#10b981',
+                '&:hover': { backgroundColor: '#059669' },
+                textTransform: 'none',
+                fontWeight: 700,
+                borderRadius: 2.5,
+              }}
+            >
+              {shiftingDates ? 'Shifting…' : 'Shift dates'}
+            </Button>
+          </DialogActions>
+        </Dialog>
+      )}
     </div>
   );
 }

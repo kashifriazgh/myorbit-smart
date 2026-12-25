@@ -158,7 +158,7 @@ export default function FinanceHomepage() {
         minHeight: '100vh',
       }}
     >
-      <Container maxWidth="lg" sx={{ py: { xs: 2, sm: 3 }, px: { xs: 1.5, sm: 2.5 } }}>
+      <Container maxWidth="xl" sx={{ py: { xs: 2, sm: 3 }, px: { xs: 1.5, sm: 3 } }}>
         <TotalCashSnapshotComponent userId={user?.uid || ''} isGuest={isGuest} />
 
         <div
