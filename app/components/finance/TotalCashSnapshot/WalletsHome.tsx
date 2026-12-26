@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
 
 export type WalletHomeType = 'spendable' | 'reserved' | 'savings' | 'amanat';
 export type WalletHomeKind = 'bank' | 'cash' | 'mobile' | 'virtual';
@@ -60,6 +61,13 @@ export type WalletHomeAction =
       scope: 'pocket' | 'wallet';
       amountType: WalletHomeType;
       owner: string;
+      name?: string;
+    }
+  | {
+      type: 'deleteEnvelope';
+      walletId: string;
+      envelopeId: string;
+      name: string;
     }
   | {
       type: 'newEnvelope';
@@ -1014,11 +1022,20 @@ function TypeOwnerForm({
   wallets,
   initialKey,
   onSubmit,
+  onDelete,
   onClose,
 }: {
   wallets: WalletHomeItem[];
   initialKey: string;
-  onSubmit: (v: { walletId: string; envId: string | null; scope: 'pocket' | 'wallet'; type: WalletHomeType; owner: string }) => void;
+  onSubmit: (v: {
+    walletId: string;
+    envId: string | null;
+    scope: 'pocket' | 'wallet';
+    type: WalletHomeType;
+    owner: string;
+    name?: string;
+  }) => void;
+  onDelete?: (v: { walletId: string; envId: string; name: string }) => void;
   onClose: () => void;
 }) {
   const pocket = getPocket(wallets, initialKey);
@@ -1026,9 +1043,12 @@ function TypeOwnerForm({
   const [scope, setScope] = useState<'pocket' | 'wallet'>('pocket');
   const [type, setType] = useState<WalletHomeType>(pocket?.type || 'spendable');
   const [owner, setOwner] = useState(pocket && pocket.owner !== 'You' ? pocket.owner : '');
+  const [envName, setEnvName] = useState(pocket && !pocket.loose ? pocket.name : '');
+  const [confirmDel, setConfirmDel] = useState(false);
 
   if (!pocket || !wallet) return null;
 
+  const isEditingEnvelope = !pocket.loose && scope === 'pocket' && Boolean(pocket.envId);
   const owners = [
     ...new Set(
       allPockets(wallets)
@@ -1036,21 +1056,30 @@ function TypeOwnerForm({
         .filter((o) => o !== 'You')
     ),
   ];
-  const ready = type !== 'amanat' || owner.trim().length > 0;
+  const nameValid = !isEditingEnvelope || envName.trim().length > 0;
+  const ready = nameValid && (type !== 'amanat' || owner.trim().length > 0);
   const hasEnvelopes = wallet.envelopes.length > 0;
-  const target = scope === 'wallet' ? `all of ${wallet.name}` : pocket.loose ? `loose money in ${wallet.name}` : pocket.name;
+  const displayName = isEditingEnvelope ? envName.trim() || pocket.name : pocket.name;
+  const target =
+    scope === 'wallet'
+      ? `all of ${wallet.name}`
+      : pocket.loose
+      ? `loose money in ${wallet.name}`
+      : displayName;
 
   return (
     <SheetShell
       tone="violet"
       icon="shield"
-      title="Type and owner"
+      title={isEditingEnvelope ? 'Edit envelope' : 'Type and owner'}
       subtitle={pocket.loose ? wallet.name : `${pocket.name} in ${wallet.name}`}
       onClose={onClose}
       ready={ready}
       cta="Save"
       summary={
-        ready
+        !nameValid
+          ? 'Enter an envelope name'
+          : ready
           ? type === 'amanat'
             ? `${target} becomes Amanat of ${owner.trim()}`
             : `${target} becomes ${TYPES[type].label} and yours`
@@ -1063,6 +1092,7 @@ function TypeOwnerForm({
           scope,
           type,
           owner: type === 'amanat' ? owner.trim() : 'You',
+          ...(isEditingEnvelope ? { name: envName.trim() } : {}),
         })
       }
     >
@@ -1076,7 +1106,10 @@ function TypeOwnerForm({
               <button
                 key={k}
                 type="button"
-                onClick={() => setScope(k)}
+                onClick={() => {
+                  setScope(k);
+                  setConfirmDel(false);
+                }}
                 aria-pressed={scope === k}
                 className={`rounded-xl py-2 text-sm font-semibold transition ${
                   scope === k ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'
@@ -1093,11 +1126,59 @@ function TypeOwnerForm({
           )}
         </Field>
       )}
+      {isEditingEnvelope && (
+        <Field label="Envelope name">
+          <input
+            value={envName}
+            onChange={(e) => setEnvName(e.target.value)}
+            maxLength={30}
+            placeholder="e.g. Groceries"
+            className={textInput}
+          />
+        </Field>
+      )}
       <Field label="What kind of money is it?">
         <TypePicker type={type} onType={setType} owner={owner} onOwner={setOwner} owners={owners} />
       </Field>
       {pocket.type === 'amanat' && type !== 'amanat' && (
         <Note>This money will be marked as yours, no longer {pocket.owner}&apos;s amanat.</Note>
+      )}
+      {isEditingEnvelope && onDelete && pocket.envId && (
+        <div className="border-t border-slate-200 pt-4">
+          {confirmDel ? (
+            <div className="space-y-2 rounded-2xl border border-rose-200 bg-rose-50 p-3">
+              <p className="text-xs font-semibold text-rose-800">
+                Delete &ldquo;{pocket.name}&rdquo;? Any balance inside returns to loose money in {wallet.name}.
+              </p>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmDel(false)}
+                  className="flex-1 rounded-xl border border-slate-200 bg-white py-2 text-xs font-bold text-slate-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onDelete({ walletId: wallet.id, envId: pocket.envId!, name: pocket.name })
+                  }
+                  className="flex-1 rounded-xl bg-rose-600 py-2 text-xs font-bold text-white hover:bg-rose-700 cursor-pointer"
+                >
+                  Confirm Delete
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setConfirmDel(true)}
+              className="w-full rounded-2xl border border-rose-200 bg-rose-50 py-2.5 text-sm font-bold text-rose-700 transition hover:bg-rose-100 cursor-pointer"
+            >
+              Delete envelope
+            </button>
+          )}
+        </div>
       )}
     </SheetShell>
   );
@@ -1266,12 +1347,72 @@ function WalletForm({
 }
 
 /* ---------- cards & tiles ---------- */
+const CARD_STYLES: Record<
+  WalletHomeKind,
+  { label: string; tint: string; amountCls: string; tagBg: string }
+> = {
+  bank: { label: 'Bank', tint: 'from-sky-100 to-blue-200/80', amountCls: 'text-blue-800', tagBg: 'bg-blue-700' },
+  cash: { label: 'Cash in hand', tint: 'from-emerald-50 to-green-200/70', amountCls: 'text-emerald-800', tagBg: 'bg-emerald-700' },
+  mobile: { label: 'Mobile wallet', tint: 'from-orange-50 to-rose-200/70', amountCls: 'text-rose-700', tagBg: 'bg-rose-600' },
+  virtual: { label: 'Virtual', tint: 'from-violet-50 to-fuchsia-200/70', amountCls: 'text-violet-800', tagBg: 'bg-violet-700' },
+};
+
+function BankBadge() {
+  return (
+    <svg viewBox="0 0 40 40" className="h-7 w-7" aria-hidden="true">
+      <path d="M20 4L36 14H4z" fill="#2563eb" />
+      <rect x="7" y="17" width="5" height="14" rx="1.5" fill="#93c5fd" />
+      <rect x="14.5" y="17" width="5" height="14" rx="1.5" fill="#93c5fd" />
+      <rect x="22" y="17" width="5" height="14" rx="1.5" fill="#93c5fd" />
+      <rect x="29" y="17" width="4" height="14" rx="1.5" fill="#93c5fd" />
+      <rect x="4" y="32" width="32" height="5" rx="2" fill="#1d4ed8" />
+      <circle cx="20" cy="10.5" r="2" fill="#fde047" />
+    </svg>
+  );
+}
+function CashBadge() {
+  return (
+    <svg viewBox="0 0 40 40" className="h-7 w-7" aria-hidden="true">
+      <rect x="6" y="7" width="31" height="19" rx="4" fill="#16a34a" />
+      <rect x="3" y="12" width="31" height="20" rx="4" fill="#22c55e" />
+      <rect x="7" y="16" width="23" height="12" rx="2" fill="none" stroke="#bbf7d0" strokeWidth="1.6" />
+      <circle cx="18.5" cy="22" r="4.6" fill="#fde047" stroke="#ca8a04" strokeWidth="1.4" />
+    </svg>
+  );
+}
+function PhoneBadge() {
+  return (
+    <svg viewBox="0 0 40 40" className="h-7 w-7" aria-hidden="true">
+      <rect x="11" y="3" width="18" height="34" rx="5" fill="#fb7185" />
+      <rect x="14" y="8" width="12" height="22" rx="2.5" fill="#fff1f2" />
+      <circle cx="20" cy="19" r="4.4" fill="#fbbf24" stroke="#f59e0b" strokeWidth="1.4" />
+      <circle cx="20" cy="34" r="1.4" fill="#ffffff" />
+    </svg>
+  );
+}
+function SparkleBadge() {
+  return (
+    <svg viewBox="0 0 40 40" className="h-7 w-7" aria-hidden="true">
+      <path d="M18 5L22 16L33 20L22 24L18 35L14 24L3 20L14 16Z" fill="#8b5cf6" />
+      <path d="M18 5L22 16L33 20L22 24L18 35Z" fill="#7c3aed" />
+      <path d="M33 4l1.6 3.6L38 9l-3.4 1.4L33 14l-1.6-3.6L28 9l3.4-1.4z" fill="#fbbf24" />
+    </svg>
+  );
+}
+const CARD_BADGES: Record<WalletHomeKind, () => React.JSX.Element> = {
+  bank: BankBadge,
+  cash: CashBadge,
+  mobile: PhoneBadge,
+  virtual: SparkleBadge,
+};
+
 function WalletCard({
   w,
   selected,
   onSelect,
   innerRef,
   currency,
+  share,
   hideAmounts,
 }: {
   w: WalletHomeItem;
@@ -1279,11 +1420,14 @@ function WalletCard({
   onSelect: () => void;
   innerRef: (el: HTMLButtonElement | null) => void;
   currency: string;
+  share: string;
   hideAmounts: boolean;
 }) {
-  const k = KINDS[w.kind];
+  const k = CARD_STYLES[w.kind] || CARD_STYLES.virtual;
+  const Badge = CARD_BADGES[w.kind] || SparkleBadge;
   const totals = typeTotals(w);
   const base = Math.max(w.amount, 1);
+  const count = (w.envelopes || []).length;
 
   return (
     <button
@@ -1291,64 +1435,50 @@ function WalletCard({
       type="button"
       onClick={onSelect}
       aria-pressed={selected}
-      className={`relative flex h-44 w-72 shrink-0 snap-center flex-col justify-between overflow-hidden rounded-3xl bg-gradient-to-br p-4 text-left text-white transition duration-300 cursor-pointer focus:outline-none focus-visible:ring-4 focus-visible:ring-slate-400 ${k.grad} ${
-        selected ? '-translate-y-1 scale-100 shadow-2xl' : 'scale-95 opacity-75 shadow-md'
+      className={`relative flex h-48 w-56 shrink-0 cursor-pointer snap-center flex-col justify-between gap-2 overflow-hidden rounded-3xl border border-white/70 bg-gradient-to-b p-3 text-left shadow-sm transition duration-300 focus:outline-none focus-visible:ring-4 focus-visible:ring-sky-400 ${k.tint} ${
+        selected ? '-translate-y-0.5 scale-100 shadow-lg ring-2 ring-slate-900/80' : 'scale-95 opacity-80'
       }`}
     >
-      {w.kind === 'bank' && (
-        <>
-          <div className="pointer-events-none absolute -right-10 -top-10 h-40 w-40 rounded-full border-8 border-white/5" />
-          <div className="pointer-events-none absolute right-5 top-14 h-7 w-10 rounded-md bg-amber-300/90" />
-        </>
-      )}
-      {w.kind === 'cash' && (
-        <>
-          <div className="pointer-events-none absolute -right-8 -top-8 h-40 w-40 rounded-full border-8 border-white/10" />
-          <div className="pointer-events-none absolute -right-2 top-2 h-24 w-24 rounded-full border-4 border-white/15" />
-        </>
-      )}
-      {w.kind === 'mobile' && (
-        <div className="pointer-events-none absolute -right-6 -top-8 h-44 w-28 rotate-12 rounded-3xl border-4 border-white/20" />
-      )}
-      {w.kind === 'virtual' && (
-        <>
-          <div className="pointer-events-none absolute right-8 top-6 h-3 w-3 rounded-full bg-white/50" />
-          <div className="pointer-events-none absolute right-16 top-12 h-2 w-2 rounded-full bg-white/40" />
-          <div className="pointer-events-none absolute right-4 top-16 h-4 w-4 rounded-full bg-white/25" />
-          <div className="pointer-events-none absolute -right-10 -top-10 h-36 w-36 rounded-full border-8 border-white/10" />
-        </>
-      )}
-
-      <div className="relative flex items-center justify-between">
-        <span className="flex items-center gap-1.5 rounded-full bg-white/20 px-2.5 py-1 text-xs font-semibold backdrop-blur-sm">
-          <Glyph name={k.icon} className="h-3.5 w-3.5" />
-          {k.label}
+      <span className="flex items-center gap-2">
+        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/90 shadow-md ring-4 ring-white/60">
+          <Badge />
         </span>
-        <span className="text-xs font-semibold text-white/80">
-          {w.envelopes.length} {w.envelopes.length === 1 ? 'envelope' : 'envelopes'}
+        <span className="min-w-0">
+          <span className="block truncate text-lg font-extrabold leading-tight tracking-tight text-[#0b1f4d]">
+            {w.name}
+          </span>
+          <span className="block truncate text-[11px] leading-snug text-slate-600">{k.label}</span>
         </span>
-      </div>
+      </span>
 
-      <div className="relative">
-        <p className="truncate text-sm font-semibold text-white/85">{w.name}</p>
-        <p className="text-3xl font-extrabold tracking-tight tabular-nums">
+      <span>
+        <span className={`block break-words text-xl font-black tabular-nums leading-tight tracking-tight ${k.amountCls}`}>
           {hideAmounts ? `${currency} ••••` : `${currency} ${fmt(w.amount)}`}
-        </p>
+        </span>
         {totals.amanat > 0 && (
-          <p className="text-xs text-white/75">
-            Includes {hideAmounts ? `${currency} ••••` : `${currency} ${fmt(totals.amanat)}`} amanat
-          </p>
+          <span className="block text-[11px] font-semibold text-violet-700">
+            incl. {hideAmounts ? `${currency} ••••` : `${currency} ${fmt(totals.amanat)}`} amanat
+          </span>
         )}
-        <div className="mt-2 flex h-1.5 gap-0.5 overflow-hidden rounded-full bg-white/20">
-          {TYPE_KEYS.filter((t) => totals[t] > 0).map((t) => (
-            <span
-              key={t}
-              className={`rounded-full ${TYPES[t].bar}`}
-              style={{ width: `${(totals[t] / base) * 100}%` }}
-            />
-          ))}
-        </div>
-      </div>
+        <span className="mt-1.5 flex flex-wrap items-center gap-1.5">
+          <span className={`rounded-md px-2 py-1 text-[11px] font-bold leading-none text-white ${k.tagBg}`}>
+            {count === 0 ? 'No envelopes' : `${count} ${count === 1 ? 'envelope' : 'envelopes'}`}
+          </span>
+          <span className="text-[11px] font-bold tabular-nums text-slate-500">
+            {hideAmounts ? '••' : `${share}%`}
+          </span>
+        </span>
+      </span>
+
+      <span className="flex h-1.5 gap-0.5 overflow-hidden rounded-full bg-white/60">
+        {TYPE_KEYS.filter((t) => totals[t] > 0).map((t) => (
+          <span
+            key={t}
+            className={`rounded-full ${TYPES[t].bar}`}
+            style={{ width: `${(totals[t] / base) * 100}%` }}
+          />
+        ))}
+      </span>
     </button>
   );
 }
@@ -1773,6 +1903,7 @@ export function WalletsHome({
   hideAmounts = false,
   showSummary = true,
   showHistory = true,
+  viewAllHref,
   onAction,
   onReturnLoan,
 }: {
@@ -1784,6 +1915,7 @@ export function WalletsHome({
   hideAmounts?: boolean;
   showSummary?: boolean;
   showHistory?: boolean;
+  viewAllHref?: string;
   onAction?: (action: WalletHomeAction) => void | Promise<void>;
   onReturnLoan?: (loan: WalletHomeLoan) => void | Promise<void>;
 }) {
@@ -1915,12 +2047,14 @@ export function WalletsHome({
     scope,
     type,
     owner,
+    name,
   }: {
     walletId: string;
     envId: string | null;
     scope: 'pocket' | 'wallet';
     type: WalletHomeType;
     owner: string;
+    name?: string;
   }) => {
     const next = wallets.map((w) => {
       if (w.id !== walletId) return w;
@@ -1928,15 +2062,45 @@ export function WalletsHome({
         return { ...w, type, owner, envelopes: w.envelopes.map((e) => ({ ...e, type, owner })) };
       }
       if (!envId) return { ...w, type, owner };
-      return { ...w, envelopes: w.envelopes.map((e) => (e.id === envId ? { ...e, type, owner } : e)) };
+      return {
+        ...w,
+        envelopes: w.envelopes.map((e) =>
+          e.id === envId ? { ...e, type, owner, ...(name ? { name } : {}) } : e
+        ),
+      };
     });
-    const what = scope === 'wallet' ? 'whole wallet' : envId ? 'envelope' : 'loose money';
+    const what = scope === 'wallet' ? 'whole wallet' : envId ? name || 'envelope' : 'loose money';
     run(
       next,
-      type === 'amanat' ? `Marked as amanat of ${owner}` : `Marked as ${TYPES[type].label}`,
+      name
+        ? `Updated "${name}"`
+        : type === 'amanat'
+        ? `Marked as amanat of ${owner}`
+        : `Marked as ${TYPES[type].label}`,
       { walletIds: [walletId], tone: 'edit', text: `${what} is now ${TYPES[type].label}${type === 'amanat' ? ` of ${owner}` : ''}` },
-      { type: 'typeOwner', walletId, envelopeId: envId, scope, amountType: type, owner }
+      { type: 'typeOwner', walletId, envelopeId: envId, scope, amountType: type, owner, ...(name ? { name } : {}) }
     );
+  };
+
+  const doDeleteEnvelope = ({
+    walletId,
+    envId,
+    name,
+  }: {
+    walletId: string;
+    envId: string;
+    name: string;
+  }) => {
+    const next = wallets.map((w) =>
+      w.id === walletId ? { ...w, envelopes: w.envelopes.filter((e) => e.id !== envId) } : w
+    );
+    run(
+      next,
+      `Envelope "${name}" deleted`,
+      { walletIds: [walletId], tone: 'edit', text: `Deleted envelope "${name}" (returned to loose money)` },
+      { type: 'deleteEnvelope', walletId, envelopeId: envId, name }
+    );
+    setTargetKey(`${walletId}:loose`);
   };
 
   const doNewEnvelope = ({
@@ -2019,36 +2183,82 @@ export function WalletsHome({
   return (
     <section className="w-full space-y-4">
       {/* header */}
-      <div className="flex items-center justify-between px-1">
-        <div>
-          <h2 className={`text-lg font-extrabold tracking-tight ${isDark ? 'text-white' : 'text-slate-900'}`}>
-            Wallets
-          </h2>
-          <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-            {wallets.length} {wallets.length === 1 ? 'wallet' : 'wallets'}, {money(grandTotal)} in all
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={() => setSheet({ mode: 'wallet' })}
-          className={`flex items-center gap-1.5 rounded-2xl px-3.5 py-2 text-sm font-semibold shadow-md transition active:scale-95 cursor-pointer ${
-            isDark
-              ? 'bg-emerald-500 text-white hover:bg-emerald-400'
-              : 'bg-slate-900 text-white hover:bg-slate-800'
+      <div
+        className={`relative overflow-hidden rounded-3xl border px-4 py-3.5 sm:px-5 ${
+          isDark
+            ? 'border-white/10 bg-gradient-to-r from-[#1f2430] via-[#1c2838] to-blue-950/50 text-white'
+            : 'border-slate-200/80 bg-gradient-to-r from-white via-sky-50/70 to-blue-50 text-slate-900 shadow-xs'
+        }`}
+      >
+        <div
+          className={`pointer-events-none absolute -right-8 -top-10 h-28 w-28 rounded-full blur-2xl ${
+            isDark ? 'bg-blue-500/15' : 'bg-blue-200/50'
           }`}
-        >
-          <Glyph name="plus" className="h-4 w-4" />
-          Wallet
-        </button>
+        />
+        <div className="relative flex flex-wrap items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-3">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-blue-600 to-indigo-700 text-white shadow-md shadow-blue-600/25">
+              <Glyph name="wallet" className="h-5 w-5" />
+            </span>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h2 className="text-lg sm:text-xl font-extrabold tracking-tight">
+                  My Wallets
+                </h2>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[11px] font-bold tabular-nums ${
+                    isDark
+                      ? 'bg-white/10 text-blue-200'
+                      : 'bg-blue-100 text-blue-800'
+                  }`}
+                >
+                  {wallets.length}
+                </span>
+              </div>
+              <p className={`truncate text-xs font-medium ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
+                {money(grandTotal)} across active {wallets.length === 1 ? 'wallet' : 'wallets'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {viewAllHref && (
+              <Link
+                href={viewAllHref}
+                className={`inline-flex items-center gap-1 rounded-2xl border px-3 py-2 text-xs font-bold transition active:scale-95 ${
+                  isDark
+                    ? 'border-white/15 bg-white/10 text-white hover:bg-white/15'
+                    : 'border-blue-200 bg-white text-blue-700 hover:bg-blue-50 shadow-2xs'
+                }`}
+              >
+                <span>See all</span>
+                <Glyph name="chevron-down" className="h-3.5 w-3.5 -rotate-90" />
+              </Link>
+            )}
+            <button
+              type="button"
+              onClick={() => setSheet({ mode: 'wallet' })}
+              className={`flex items-center gap-1.5 rounded-2xl px-3.5 py-2 text-xs sm:text-sm font-bold shadow-md transition active:scale-95 cursor-pointer ${
+                isDark
+                  ? 'bg-emerald-500 text-white hover:bg-emerald-400'
+                  : 'bg-slate-900 text-white hover:bg-slate-800'
+              }`}
+            >
+              <Glyph name="plus" className="h-4 w-4" />
+              New
+            </button>
+          </div>
+        </div>
       </div>
 
       {/* deck of wallet cards */}
-      <div className="flex snap-x snap-mandatory gap-3 overflow-x-auto pb-3 pt-1">
+      <div className="flex snap-x snap-mandatory gap-3 overflow-x-auto pb-4 pt-2">
         {wallets.map((w) => (
           <WalletCard
             key={w.id}
             w={w}
             currency={currency}
+            share={grandTotal > 0 ? ((w.amount / grandTotal) * 100).toFixed(1) : '0.0'}
             hideAmounts={hideAmounts}
             selected={w.id === wallet?.id}
             onSelect={() => selectWallet(w.id)}
@@ -2060,7 +2270,7 @@ export function WalletsHome({
         <button
           type="button"
           onClick={() => setSheet({ mode: 'wallet' })}
-          className={`flex h-44 w-40 shrink-0 snap-center flex-col items-center justify-center gap-2 rounded-3xl border-2 border-dashed transition active:scale-95 cursor-pointer ${
+          className={`flex h-48 w-40 shrink-0 snap-center flex-col items-center justify-center gap-2 rounded-3xl border-2 border-dashed transition active:scale-95 cursor-pointer ${
             isDark
               ? 'border-slate-700 text-slate-400 hover:border-slate-500 hover:text-slate-200'
               : 'border-slate-300 text-slate-500 hover:border-slate-400 hover:text-slate-700'
@@ -2301,7 +2511,13 @@ export function WalletsHome({
         <MoveForm wallets={wallets} initialKey={sheet.key} currency={currency} onSubmit={doMove} onClose={() => setSheet(null)} />
       )}
       {sheet?.mode === 'typeOwner' && sheet.key && (
-        <TypeOwnerForm wallets={wallets} initialKey={sheet.key} onSubmit={doTypeOwner} onClose={() => setSheet(null)} />
+        <TypeOwnerForm
+          wallets={wallets}
+          initialKey={sheet.key}
+          onSubmit={doTypeOwner}
+          onDelete={doDeleteEnvelope}
+          onClose={() => setSheet(null)}
+        />
       )}
       {sheet?.mode === 'envelope' && wallet && (
         <EnvelopeForm wallet={wallet} currency={currency} onSubmit={doNewEnvelope} onClose={() => setSheet(null)} />

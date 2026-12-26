@@ -51,7 +51,7 @@ import {
   type BreakdownSourceEntry,
   type FinancialOverviewData,
 } from './TotalCashSnapshot/FinancialOverview';
-import MoneyOverview, { type MoneyTypeKey } from './TotalCashSnapshot/MoneyOverview';
+import MoneyAtAGlance, { type GlanceType } from './TotalCashSnapshot/MoneyAtAGlance';
 import {
   WalletsHome,
   toWalletHomeItems,
@@ -1657,6 +1657,7 @@ export default function TotalCashSnapshotComponent({
               return {
                 ...a,
                 owner: action.owner,
+                ...(action.name ? { purpose: action.name } : {}),
                 fundState: action.amountType,
                 availabilityStatus: toStatus(action.amountType),
                 reservedAmount: action.amountType === 'spendable' ? 0 : Number(a.amount) || 0,
@@ -1671,6 +1672,26 @@ export default function TotalCashSnapshotComponent({
         nextReserved,
         action.scope === 'wallet' ? action.owner : w.owner,
         action.scope === 'wallet' ? action.amountType !== 'amanat' : w.hasOwnThisMoney,
+        w.holderName
+      );
+      return;
+    }
+
+    if (action.type === 'deleteEnvelope') {
+      const w = findWallet(action.walletId);
+      if (!w) return;
+      const nextAllocs = (Array.isArray(w.allocations) ? w.allocations : []).filter(
+        (a) => a.id !== action.envelopeId
+      );
+      const nextReserved = nextAllocs
+        .filter((a) => a.fundState && a.fundState !== 'spendable')
+        .reduce((s, a) => s + (Number(a.amount) || 0), 0);
+      await handleUpdateWalletSettings(
+        w.id,
+        nextAllocs,
+        nextReserved,
+        w.owner,
+        w.hasOwnThisMoney,
         w.holderName
       );
       return;
@@ -2685,7 +2706,7 @@ export default function TotalCashSnapshotComponent({
               transition={{ duration: 0.28, ease: 'easeOut' }}
               className="lg:col-span-7 flex flex-col gap-4"
             >
-              <MoneyOverview
+              <MoneyAtAGlance
                 spendable={
                   displayOverviewData?.items.find((i) => i.key === 'spendable')?.amount ?? 0
                 }
@@ -2698,19 +2719,16 @@ export default function TotalCashSnapshotComponent({
                 amanat={
                   displayOverviewData?.items.find((i) => i.key === 'amanat')?.amount ?? 0
                 }
+                sources={{
+                  spendable: displayOverviewData?.items.find((i) => i.key === 'spendable')?.sources,
+                  reserved: displayOverviewData?.items.find((i) => i.key === 'reserved')?.sources,
+                  savings: displayOverviewData?.items.find((i) => i.key === 'savings')?.sources,
+                  amanat: displayOverviewData?.items.find((i) => i.key === 'amanat')?.sources,
+                }}
                 isDark={isDark}
                 hideAmounts={!balancesVisible}
-                onViewDetails={() => {
-                  window.location.href = '/finance/wallets';
-                }}
-                onSeeAll={() => {
-                  window.location.href = '/finance/wallets';
-                }}
-                onInsightClick={() => {
-                  window.location.href = '/finance/affordability';
-                }}
-                onTypeClick={(type: MoneyTypeKey) => {
-                  void type;
+                onSelect={(type: GlanceType) => {
+                  window.location.href = `/finance/wallets?type=${type}`;
                 }}
               />
 
@@ -2721,6 +2739,7 @@ export default function TotalCashSnapshotComponent({
                 hideAmounts={!balancesVisible}
                 showSummary={false}
                 showHistory={false}
+                viewAllHref="/finance/wallets"
                 onAction={handleWalletHomeAction}
                 onReturnLoan={handleReturnWalletLoan}
               />

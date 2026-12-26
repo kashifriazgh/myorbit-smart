@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-label="Allied Bank Limited">
+  <title>Allied Bank Limited — custom bank icon</title>
+  <g>
+    <circle cx="128" cy="92" r="48" fill="#00529B" opacity="0.12"/><path d="M128 43 L177 70 L177 116 L128 143 L79 116 L79 70 Z" fill="#00529B"/><path d="M95 91 L128 72 L161 91 L128 110 Z" fill="#FFFFFF" opacity="0.96"/><path d="M103 101 V119 M128 101 V119 M153 101 V119" stroke="#FFFFFF" stroke-width="7" stroke-linecap="round"/><path d="M91 126 H165" stroke="#00529B" stroke-width="7" stroke-linecap="round"/>
+    <circle cx="180" cy="58" r="7" fill="#FFFFFF" stroke="#00529B" stroke-width="5"/>
+    <text x="128" y="193" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="34" font-weight="700" letter-spacing="1" fill="#00529B">Allied</text>
+    <path d="M82 211 H174" stroke="#00529B" stroke-width="4" stroke-linecap="round" opacity=".28"/>
+  </g>
+</svg>

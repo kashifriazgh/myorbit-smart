@@ -1425,6 +1425,7 @@ export default function WalletsPage() {
                     return {
                       ...a,
                       owner: action.owner,
+                      ...(action.name ? { purpose: action.name } : {}),
                       fundState: action.amountType,
                       availabilityStatus: toStatus(action.amountType),
                       reservedAmount: action.amountType === 'spendable' ? 0 : Number(a.amount) || 0,
@@ -1439,6 +1440,21 @@ export default function WalletsPage() {
                     nextRes,
                     action.scope === 'wallet' ? action.owner : w.owner,
                     action.scope === 'wallet' ? action.amountType !== 'amanat' : w.hasOwnThisMoney,
+                    w.holderName
+                  );
+                } else if (action.type === 'deleteEnvelope') {
+                  const w = findWallet(action.walletId);
+                  if (!w) return;
+                  const nextAllocs = (w.allocations || []).filter((a) => a.id !== action.envelopeId);
+                  const nextRes = nextAllocs
+                    .filter((a) => a.fundState && a.fundState !== 'spendable')
+                    .reduce((s, a) => s + (Number(a.amount) || 0), 0);
+                  await handleUpdateWalletSettings(
+                    w.id,
+                    nextAllocs,
+                    nextRes,
+                    w.owner,
+                    w.hasOwnThisMoney,
                     w.holderName
                   );
                 } else if (action.type === 'newEnvelope') {
